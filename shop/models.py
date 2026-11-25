@@ -198,6 +198,23 @@ class Service(models.Model):
         help_text="Расходники и материалы — вычитаются из прибыли.",
     )
     duration_minutes = models.PositiveIntegerField("Длительность, мин", default=60)
+    is_express = models.BooleanField(
+        "Экспресс-услуга",
+        default=False,
+        help_text="Быстрая услуга на 5–15 минут: её можно вклинить в свободное окно.",
+    )
+    pause_start_min = models.PositiveIntegerField(
+        "Технологическая пауза, через мин",
+        null=True,
+        blank=True,
+        help_text="Через сколько минут от начала услуги мастер освобождается.",
+    )
+    pause_duration_min = models.PositiveIntegerField(
+        "Длительность паузы, мин",
+        null=True,
+        blank=True,
+        help_text="Сколько минут клиент ждёт, пока мастер свободен.",
+    )
     is_active = models.BooleanField(
         "Показывать на публичной странице", default=True
     )
@@ -249,6 +266,52 @@ class Service(models.Model):
         if hours:
             return f"{hours} ч"
         return f"{minutes} мин"
+
+    @property
+    def has_technological_pause(self) -> bool:
+        if not self.pause_start_min or not self.pause_duration_min:
+            return False
+        pause_end = self.pause_start_min + self.pause_duration_min
+        return 0 < self.pause_start_min and pause_end < self.duration_minutes
+
+    def clean(self):
+        super().clean()
+        if self.is_express and not 5 <= self.duration_minutes <= 15:
+            raise ValidationError(
+                {
+                    "duration_minutes": (
+                        "Экспресс-услуга должна длиться от 5 до 15 минут."
+                    )
+                }
+            )
+        if self.is_express and (self.pause_start_min or self.pause_duration_min):
+            raise ValidationError(
+                {
+                    "is_express": (
+                        "Для экспресс-услуги технологическая пауза не нужна."
+                    )
+                }
+            )
+        if self.pause_start_min or self.pause_duration_min:
+            if not self.pause_start_min or not self.pause_duration_min:
+                raise ValidationError(
+                    {
+                        "pause_start_min": (
+                            "Укажите и время начала паузы, и её длительность."
+                        )
+                    }
+                )
+            if (
+                self.pause_start_min + self.pause_duration_min
+                >= self.duration_minutes
+            ):
+                raise ValidationError(
+                    {
+                        "pause_duration_min": (
+                            "Пауза должна закончиться до окончания услуги."
+                        )
+                    }
+                )
 
 
 class ServicePhoto(models.Model):
@@ -472,6 +535,17 @@ class Order(models.Model):
         related_name="orders",
     )
     scheduled_at = models.DateTimeField("Дата и время визита")
+    duration_minutes = models.PositiveIntegerField(
+        "Длительность, мин",
+        null=True,
+        blank=True,
+        help_text="Снимок длительности услуги на момент записи.",
+    )
+    is_overbook = models.BooleanField(
+        "Экспресс поверх графика",
+        default=False,
+        help_text="Экспресс-запись, вклинившаяся в занятое время.",
+    )
     total_amount = models.DecimalField(
         "Итого", max_digits=10, decimal_places=2, default=Decimal("0.00")
     )
@@ -512,7 +586,26 @@ class Order(models.Model):
                 .first()
                 or ""
             )
+        if self.service_id and not self.duration_minutes:
+            self.duration_minutes = (
+                Service.objects.filter(pk=self.service_id)
+                .values_list("duration_minutes", flat=True)
+                .first()
+                or 30
+            )
         super().save(*args, **kwargs)
+
+    @property
+    def effective_duration_minutes(self) -> int:
+        if self.duration_minutes:
+            return self.duration_minutes
+        if self.service_id and self.service:
+            return self.service.duration_minutes
+        return 30
+
+    @property
+    def is_express(self) -> bool:
+        return bool(self.service_id and self.service and self.service.is_express)
 
     @property
     def debt_amount(self) -> Decimal:

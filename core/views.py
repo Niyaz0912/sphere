@@ -3,13 +3,13 @@
 from django.contrib import messages
 from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
-from django.db import transaction
 from django.db.models import Count, Max, Q, Sum
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 
-from shop.models import Order, PipelineStage, PromoOffer, Service
+from shop import scheduling
+from shop.models import PipelineStage, PromoOffer, Service
 
 from .forms import ClientForm, MasterProfileForm, PublicBookingForm, RegisterForm
 from .models import Client, MasterProfile
@@ -394,7 +394,9 @@ def public_master(request, slug):
     ]
 
     if request.method == "POST":
-        form = PublicBookingForm(request.POST, services=services_qs)
+        form = PublicBookingForm(
+            request.POST, services=services_qs, owner=owner
+        )
         if form.is_valid():
             # Ловушка для ботов: поле скрыто от людей.
             if form.cleaned_data.get("website"):
@@ -403,37 +405,19 @@ def public_master(request, slug):
             service = form.cleaned_data["service"]
             scheduled_at = form.cleaned_data["scheduled_at"]
 
-            with transaction.atomic():
-                client = Client.find_by_phone(owner, form.cleaned_data["phone"])
-                if client is None:
-                    client = Client.objects.create(
-                        owner=owner,
-                        name=form.cleaned_data["name"],
-                        phone=form.cleaned_data["phone"],
-                    )
-
-                stage = stages[0] if stages else None
-                if stage is None:
-                    stage = PipelineStage.objects.create(
-                        owner=owner,
-                        name="Новая заявка",
-                        order=1,
-                        color=PipelineStage.COLOR_PRIMARY,
-                    )
-
-                Order.objects.create(
+            try:
+                scheduling.create_booking(
                     owner=owner,
-                    client=client,
                     service=service,
-                    service_name=service.name,
-                    stage=stage,
                     scheduled_at=scheduled_at,
-                    total_amount=service.price,
-                    paid_amount=0,
-                    payment_method=Order.PAYMENT_NONE,
-                    work_details="",
+                    client_name=form.cleaned_data["name"],
+                    phone=form.cleaned_data["phone"],
+                    stage=stages[0] if stages else None,
                 )
-            return redirect(f"{profile.get_absolute_url()}?booked=1")
+            except scheduling.BookingError as error:
+                form.add_error("scheduled_at", str(error))
+            else:
+                return redirect(f"{profile.get_absolute_url()}?booked=1")
     else:
         initial = {}
         selected = (request.GET.get("service") or "").strip()
@@ -441,7 +425,9 @@ def public_master(request, slug):
             str(service.pk) == selected for service in services
         ):
             initial["service"] = int(selected)
-        form = PublicBookingForm(services=services_qs, initial=initial)
+        form = PublicBookingForm(
+            services=services_qs, owner=owner, initial=initial
+        )
 
     return render(
         request,
@@ -451,6 +437,7 @@ def public_master(request, slug):
             "services": services,
             "form": form,
             "booked": request.GET.get("booked") == "1",
+            "today": today,
             "promos": active_promos,
             "featured_promo": featured_promo,
             "partner_promos": partner_promos,

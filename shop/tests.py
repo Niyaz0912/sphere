@@ -1,18 +1,20 @@
 """Тесты воронки, заказов, услуг, аналитики, Excel и демо-данных."""
 
 import shutil
-import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time, timedelta
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
+from threading import Barrier
 
 from django.contrib.auth import get_user_model
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
-from django.test import TestCase, override_settings
+from django.db import close_old_connections
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from openpyxl import Workbook, load_workbook
@@ -29,6 +31,13 @@ from .models import (
     PromoOffer,
     Service,
     ServicePhoto,
+)
+from .scheduling import (
+    BookingError,
+    create_booking,
+    get_available_days,
+    get_slots_for_day,
+    validate_booking,
 )
 
 User = get_user_model()
@@ -76,6 +85,33 @@ def local_at(days: int = 0, hour: int = 12, minute: int = 0):
     base = timezone.localtime() + timedelta(days=days)
     naive = datetime.combine(base.date(), time(hour, minute))
     return timezone.make_aware(naive, timezone.get_current_timezone())
+
+
+def at_time(day, hour: int, minute: int = 0):
+    return timezone.make_aware(
+        datetime.combine(day, time(hour, minute)),
+        timezone.get_current_timezone(),
+    )
+
+
+def configure_profile(
+    user,
+    *,
+    work_days="Без выходных (Ежедневно)",
+    shift=(time(9, 0), time(18, 0)),
+    lunch=(time(13, 0), time(14, 0)),
+    max_express_slots=3,
+):
+    profile = MasterProfile.for_user(user)
+    profile.work_days = work_days
+    profile.work_start_time = shift[0]
+    profile.work_end_time = shift[1]
+    profile.lunch_start_time = lunch[0] if lunch else None
+    profile.lunch_end_time = lunch[1] if lunch else None
+    profile.max_express_slots = max_express_slots
+    profile.save()
+    return profile
+
 
 
 class ShopBase(TestCase):
@@ -360,6 +396,12 @@ class DashboardTests(ShopBase):
         self.assertEqual(stats["active"], 2)
         self.assertEqual(stats["debt"], Decimal("7000.00"))
         self.assertEqual(stats["today"], 1)
+
+    def test_overbook_order_has_express_badge(self):
+        self.make_order(is_overbook=True)
+        response = self.client.get(reverse("shop:dashboard"))
+        self.assertContains(response, "Экспресс")
+        self.assertContains(response, "order-card__express")
 
 
 class DashboardOnboardingTests(ShopBase):
@@ -984,6 +1026,39 @@ class ServiceOldPriceTests(ShopBase):
         self.assertEqual(self.service.old_price, Decimal("2500.00"))
         self.assertEqual(self.service.discount_percent, 20)
 
+    def test_express_service_must_be_short(self):
+        response = self.client.post(
+            reverse("shop:service_save"),
+            {
+                "name": "Слишком долгий экспресс",
+                "price": "1000.00",
+                "duration_minutes": "45",
+                "is_express": "on",
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("duration_minutes", response.json()["errors"])
+
+    def test_technological_pause_is_saved(self):
+        response = self.client.post(
+            reverse("shop:service_save"),
+            {
+                "name": "Окрашивание с паузой",
+                "price": "6000.00",
+                "cost_price": "0.00",
+                "duration_minutes": "120",
+                "pause_start_min": "30",
+                "pause_duration_min": "30",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        service = Service.objects.get(
+            owner=self.user, name="Окрашивание с паузой"
+        )
+        self.assertEqual(service.pause_start_min, 30)
+        self.assertEqual(service.pause_duration_min, 30)
+        self.assertTrue(service.has_technological_pause)
+
 
 class ServicePhotoTests(MediaTestCase):
     @classmethod
@@ -1418,6 +1493,411 @@ class PromoClickTests(TestCase):
             reverse("shop:promo_go", kwargs={"pk": 999999})
         )
         self.assertEqual(response.status_code, 404)
+
+
+class SchedulingTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(
+            "schedule-master", password="StrongPass123"
+        )
+        cls.profile = configure_profile(cls.user)
+        cls.stage = PipelineStage.objects.filter(owner=cls.user).first()
+        cls.client_obj = Client.objects.create(
+            owner=cls.user,
+            name="Клиент расписания",
+            phone="+7 900 100-00-01",
+        )
+        cls.regular = Service.objects.create(
+            owner=cls.user,
+            name="Стрижка",
+            price=Decimal("2000.00"),
+            duration_minutes=60,
+        )
+        cls.short = Service.objects.create(
+            owner=cls.user,
+            name="Короткая услуга",
+            price=Decimal("500.00"),
+            duration_minutes=10,
+        )
+        cls.long = Service.objects.create(
+            owner=cls.user,
+            name="Окрашивание",
+            price=Decimal("6000.00"),
+            duration_minutes=120,
+            pause_start_min=30,
+            pause_duration_min=30,
+        )
+        cls.express = Service.objects.create(
+            owner=cls.user,
+            name="Экспресс",
+            price=Decimal("500.00"),
+            duration_minutes=10,
+            is_express=True,
+        )
+
+    @property
+    def future_day(self):
+        return timezone.localdate() + timedelta(days=1)
+
+    def make_order(self, service, day, hour, minute=0, **overrides):
+        data = {
+            "owner": self.user,
+            "client": self.client_obj,
+            "service": service,
+            "service_name": service.name,
+            "stage": self.stage,
+            "scheduled_at": at_time(day, hour, minute),
+            "total_amount": service.price,
+            "paid_amount": Decimal("0.00"),
+            "payment_method": Order.PAYMENT_NONE,
+            "work_details": "",
+        }
+        data.update(overrides)
+        return Order.objects.create(**data)
+
+    def test_booking_outside_shift_is_rejected(self):
+        day = self.future_day
+        for hour, minute in ((8, 0), (17, 30), (18, 0)):
+            with self.assertRaises(BookingError, msg=f"{hour}:{minute}"):
+                validate_booking(
+                    self.profile, self.regular, at_time(day, hour, minute)
+                )
+
+    def test_booking_during_lunch_is_rejected(self):
+        day = self.future_day
+        for hour, minute in ((12, 30), (13, 0), (13, 30)):
+            with self.assertRaises(BookingError, msg=f"{hour}:{minute}"):
+                validate_booking(
+                    self.profile, self.regular, at_time(day, hour, minute)
+                )
+        self.assertIsNotNone(
+            validate_booking(self.profile, self.regular, at_time(day, 12, 0))
+        )
+        self.assertIsNotNone(
+            validate_booking(self.profile, self.regular, at_time(day, 14, 0))
+        )
+
+    def test_weekend_is_closed(self):
+        day = timezone.localdate() + timedelta(days=1)
+        while day.weekday() != 5:
+            day += timedelta(days=1)
+        self.profile.work_days = "Пн–Пт"
+        self.profile.save()
+        self.assertEqual(
+            get_slots_for_day(self.profile, self.regular, day), []
+        )
+        with self.assertRaises(BookingError):
+            validate_booking(
+                self.profile, self.regular, at_time(day, 10, 0)
+            )
+
+    def test_past_date_is_rejected(self):
+        day = timezone.localdate() - timedelta(days=1)
+        self.assertEqual(
+            get_slots_for_day(self.profile, self.regular, day), []
+        )
+        with self.assertRaises(BookingError):
+            validate_booking(
+                self.profile, self.regular, at_time(day, 10, 0)
+            )
+
+    def test_short_regular_service_fits_in_long_pause(self):
+        day = self.future_day
+        self.make_order(self.long, day, 10)
+        slots = get_slots_for_day(self.profile, self.short, day)
+        times = {slot.start.strftime("%H:%M") for slot in slots}
+        self.assertIn("10:30", times)
+        self.assertNotIn("10:20", times)
+
+        order, slot = create_booking(
+            owner=self.user,
+            service=self.short,
+            scheduled_at=at_time(day, 10, 30),
+            client_name="Мария",
+            phone="+7 900 100-00-02",
+            stage=self.stage,
+        )
+        self.assertFalse(slot.is_overbook)
+        self.assertFalse(order.is_overbook)
+        self.assertEqual(order.duration_minutes, 10)
+
+    def test_regular_day_closed_without_continuous_window(self):
+        day = self.future_day
+        self.profile.lunch_start_time = time(0, 0)
+        self.profile.lunch_end_time = time(0, 0)
+        self.profile.save()
+        morning = Service.objects.create(
+            owner=self.user,
+            name="Длинная утренняя",
+            price=Decimal("1000.00"),
+            duration_minutes=240,
+        )
+        afternoon = Service.objects.create(
+            owner=self.user,
+            name="Длинная дневная",
+            price=Decimal("1000.00"),
+            duration_minutes=285,
+        )
+        self.make_order(morning, day, 9)
+        self.make_order(afternoon, day, 13, 15)
+
+        self.assertEqual(
+            get_slots_for_day(self.profile, self.regular, day), []
+        )
+        self.assertTrue(
+            get_slots_for_day(self.profile, self.express, day),
+            "Экспресс-услуга должна оставаться доступной для вклинивания",
+        )
+
+    def test_express_overbooking_and_daily_limit(self):
+        day = self.future_day
+        full_day = Service.objects.create(
+            owner=self.user,
+            name="Занятый день",
+            price=Decimal("1000.00"),
+            duration_minutes=540,
+        )
+        self.make_order(full_day, day, 9)
+
+        slots = get_slots_for_day(self.profile, self.express, day)
+        self.assertTrue(slots)
+        self.assertTrue(all(slot.is_overbook for slot in slots))
+
+        for hour, minute, phone in (
+            (9, 0, "+7 900 100-00-11"),
+            (9, 15, "+7 900 100-00-12"),
+            (9, 30, "+7 900 100-00-13"),
+        ):
+            order, slot = create_booking(
+                owner=self.user,
+                service=self.express,
+                scheduled_at=at_time(day, hour, minute),
+                client_name="Экспресс-клиент",
+                phone=phone,
+                stage=self.stage,
+            )
+            self.assertTrue(slot.is_overbook)
+            self.assertTrue(order.is_overbook)
+
+        self.assertEqual(
+            get_slots_for_day(self.profile, self.express, day), []
+        )
+        with self.assertRaises(BookingError):
+            validate_booking(
+                self.profile, self.express, at_time(day, 10, 0)
+            )
+
+        month_days = get_available_days(
+            self.profile, self.express, day.year, day.month
+        )
+        item = next(entry for entry in month_days if entry["date"] == day.isoformat())
+        self.assertFalse(item["available"])
+        self.assertEqual(item["reason"], "Лимит экспресс-записей")
+
+    def test_express_does_not_overlap_another_express(self):
+        day = self.future_day
+        full_day = Service.objects.create(
+            owner=self.user,
+            name="Полный день",
+            price=Decimal("1000.00"),
+            duration_minutes=540,
+        )
+        self.make_order(full_day, day, 9)
+        create_booking(
+            owner=self.user,
+            service=self.express,
+            scheduled_at=at_time(day, 9, 0),
+            client_name="Первый экспресс",
+            phone="+7 900 100-00-21",
+            stage=self.stage,
+        )
+        times = {
+            slot.start.strftime("%H:%M")
+            for slot in get_slots_for_day(
+                self.profile, self.express, day
+            )
+        }
+        self.assertNotIn("09:00", times)
+        self.assertIn("09:10", times)
+
+
+class ScheduleApiTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(
+            "api-master", password="StrongPass123"
+        )
+        cls.profile = configure_profile(cls.user)
+        cls.stage = PipelineStage.objects.filter(owner=cls.user).first()
+        cls.client_obj = Client.objects.create(
+            owner=cls.user,
+            name="API клиент",
+            phone="+7 900 300-00-01",
+        )
+        cls.service = Service.objects.create(
+            owner=cls.user,
+            name="Часовая услуга",
+            price=Decimal("2000.00"),
+            duration_minutes=60,
+        )
+        cls.express = Service.objects.create(
+            owner=cls.user,
+            name="Экспресс API",
+            price=Decimal("500.00"),
+            duration_minutes=10,
+            is_express=True,
+        )
+        cls.full_day = Service.objects.create(
+            owner=cls.user,
+            name="Полный день API",
+            price=Decimal("1000.00"),
+            duration_minutes=540,
+        )
+
+    @property
+    def future_day(self):
+        return timezone.localdate() + timedelta(days=1)
+
+    def days_url(self, service=None):
+        return reverse(
+            "shop:available_days",
+            kwargs={
+                "master_id": self.user.pk,
+                "service_id": (service or self.service).pk,
+            },
+        )
+
+    def slots_url(self, service=None):
+        return reverse(
+            "shop:available_slots",
+            kwargs={
+                "master_id": self.user.pk,
+                "service_id": (service or self.service).pk,
+            },
+        )
+
+    def test_available_days_endpoint(self):
+        day = self.future_day
+        response = self.client.get(
+            self.days_url(), {"month": day.strftime("%Y-%m")}
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["month"], day.strftime("%Y-%m"))
+        self.assertIn(day.isoformat(), payload["available_dates"])
+        self.assertTrue(
+            any(
+                item["date"] == day.isoformat() and item["available"]
+                for item in payload["days"]
+            )
+        )
+
+    def test_slots_endpoint_blocks_lunch_and_shift_edges(self):
+        day = self.future_day
+        response = self.client.get(
+            self.slots_url(), {"date": day.isoformat()}
+        )
+        self.assertEqual(response.status_code, 200)
+        slots = response.json()["slots"]
+        self.assertIn("12:00", slots)
+        self.assertNotIn("12:30", slots)
+        self.assertIn("14:00", slots)
+        self.assertNotIn("08:00", slots)
+        self.assertNotIn("17:30", slots)
+
+    def test_slots_endpoint_express_marks_overbook(self):
+        day = self.future_day
+        Order.objects.create(
+            owner=self.user,
+            client=self.client_obj,
+            service=self.full_day,
+            service_name=self.full_day.name,
+            stage=self.stage,
+            scheduled_at=at_time(day, 9, 0),
+            total_amount=self.full_day.price,
+        )
+        response = self.client.get(
+            self.slots_url(self.express), {"date": day.isoformat()}
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["is_express"])
+        self.assertTrue(payload["slots"])
+        self.assertTrue(
+            any(item["is_overbook"] for item in payload["slot_details"])
+        )
+        self.assertEqual(payload["max_express_slots"], 3)
+
+    def test_foreign_service_returns_404(self):
+        other = User.objects.create_user(
+            "foreign-api-master", password="StrongPass123"
+        )
+        foreign = Service.objects.create(
+            owner=other,
+            name="Чужая API услуга",
+            price=Decimal("1000.00"),
+            duration_minutes=60,
+        )
+        response = self.client.get(
+            self.days_url(foreign),
+            {"month": self.future_day.strftime("%Y-%m")},
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_invalid_date_returns_400(self):
+        response = self.client.get(self.slots_url(), {"date": "not-a-date"})
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(response.json()["ok"])
+
+
+class ConcurrentBookingTests(TransactionTestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            "race-master", password="StrongPass123"
+        )
+        self.profile = configure_profile(self.user)
+        self.stage = PipelineStage.objects.filter(owner=self.user).first()
+        self.service = Service.objects.create(
+            owner=self.user,
+            name="Конкурентная услуга",
+            price=Decimal("2000.00"),
+            duration_minutes=60,
+        )
+        self.day = timezone.localdate() + timedelta(days=1)
+        self.scheduled = at_time(self.day, 10, 0)
+
+    def test_two_concurrent_bookings_create_one_order(self):
+        barrier = Barrier(2)
+
+        def attempt(index):
+            close_old_connections()
+            try:
+                barrier.wait(timeout=10)
+                create_booking(
+                    owner=self.user,
+                    service=self.service,
+                    scheduled_at=self.scheduled,
+                    client_name=f"Клиент {index}",
+                    phone=f"+7 900 400-00-0{index}",
+                    stage=self.stage,
+                )
+                return "ok"
+            except BookingError:
+                return "conflict"
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(attempt, [1, 2]))
+
+        self.assertEqual(sorted(results), ["conflict", "ok"])
+        self.assertEqual(
+            Order.objects.filter(owner=self.user).count(),
+            1,
+            "Должна создаться ровно одна запись",
+        )
 
 
 class AnalyticsTests(ShopBase):

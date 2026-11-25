@@ -276,8 +276,17 @@
       </p>
 
       {% if services %}
+        <noscript>
+          <div class="alert alert-warning" role="alert">
+            Для выбора даты и времени включите JavaScript.
+          </div>
+        </noscript>
         <form method="post" action="{{ profile.get_absolute_url }}#booking"
-              class="public-form" id="booking-form" novalidate>
+              class="public-form" id="booking-form" novalidate
+              data-master-id="{{ profile.user_id }}"
+              data-api-base="/api/masters/{{ profile.user_id }}/services/"
+              data-today="{{ today|date:'Y-m-d' }}"
+              data-selected-scheduled="{{ form.scheduled_at.value|default:'' }}">
           {% csrf_token %}
           <div class="hp-field" aria-hidden="true">{{ form.website }}</div>
 
@@ -286,16 +295,83 @@
               {% for error in form.non_field_errors %}{{ error }}{% endfor %}
             </div>
           {% endif %}
+          {% if form.scheduled_at.errors %}
+            <div class="alert alert-danger" role="alert">
+              {% for error in form.scheduled_at.errors %}{{ error }}{% endfor %}
+            </div>
+          {% endif %}
 
-          {% include "partials/form_field.html" with field=form.service %}
-          {% include "partials/form_field.html" with field=form.name %}
-          {% include "partials/form_field.html" with field=form.phone %}
-          {% include "partials/form_field.html" with field=form.scheduled_at %}
+          <div class="booking-master">
+            <span class="booking-master__avatar" aria-hidden="true">{{ profile.initials }}</span>
+            <div>
+              <span class="booking-master__label">Мастер</span>
+              <strong>{{ profile.display_name }}</strong>
+              <span class="booking-master__meta">{{ profile.work_days }} · {{ profile.work_hours }}</span>
+            </div>
+          </div>
 
-          <button class="btn btn-public-primary w-100 btn-lg" type="submit">
-            {% svg_icon "calendar" 18 %} Записаться
-          </button>
-          <p class="public-form__note">Нажимая кнопку, вы соглашаетесь на обработку контактов для записи.</p>
+          <div class="booking-step" data-booking-step="service">
+            <div class="booking-step__head">
+              <span class="booking-step__num">1</span>
+              <h3>Выберите услугу</h3>
+            </div>
+            {% include "partials/form_field.html" with field=form.service %}
+          </div>
+
+          <div class="booking-step" data-booking-step="calendar" hidden>
+            <div class="booking-step__head">
+              <span class="booking-step__num">2</span>
+              <h3>Дата и время</h3>
+            </div>
+            <div class="booking-calendar">
+              <div class="booking-calendar__head">
+                <button type="button" class="btn btn-public-ghost btn-sm booking-calendar__nav"
+                        data-calendar-prev aria-label="Предыдущий месяц">
+                  {% svg_icon "arrow-right" 15 "photo-arrow--back" %}
+                </button>
+                <strong data-calendar-month>Загрузка…</strong>
+                <button type="button" class="btn btn-public-ghost btn-sm booking-calendar__nav"
+                        data-calendar-next aria-label="Следующий месяц">
+                  {% svg_icon "arrow-right" 15 %}
+                </button>
+              </div>
+              <div class="booking-calendar__weekdays" aria-hidden="true">
+                <span>Пн</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span><span>Сб</span><span>Вс</span>
+              </div>
+              <div class="booking-calendar__grid" data-calendar-grid role="grid"
+                   aria-label="Календарь свободных дат"></div>
+              <p class="booking-calendar__hint" data-calendar-hint>Сначала выберите услугу.</p>
+            </div>
+          </div>
+
+          <div class="booking-step" data-booking-step="slots" hidden>
+            <div class="booking-step__head">
+              <span class="booking-step__num">3</span>
+              <h3>Свободное время</h3>
+            </div>
+            <div class="booking-slots" data-booking-slots></div>
+            <p class="booking-calendar__hint" data-slots-hint></p>
+          </div>
+
+          <div class="booking-step" data-booking-step="contacts"
+               {% if not form.scheduled_at.value or form.scheduled_at.errors %}hidden{% endif %}>
+            <div class="booking-step__head">
+              <span class="booking-step__num">4</span>
+              <h3>Ваши контакты</h3>
+            </div>
+            {% include "partials/form_field.html" with field=form.name %}
+            {% include "partials/form_field.html" with field=form.phone %}
+
+            <div class="booking-selected" data-selected-slot hidden>
+              <span>Выбрано:</span> <strong data-selected-slot-text></strong>
+            </div>
+            <button class="btn btn-public-primary w-100 btn-lg" type="submit">
+              {% svg_icon "calendar" 18 %} Записаться
+            </button>
+            <p class="public-form__note">Нажимая кнопку, вы соглашаетесь на обработку контактов для записи.</p>
+          </div>
+
+          {{ form.scheduled_at }}
         </form>
       {% else %}
         <div class="public-empty public-empty--booking">

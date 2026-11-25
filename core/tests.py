@@ -1,7 +1,6 @@
 """Тесты профиля мастера, клиентов, настроек и публичной страницы."""
 
 import shutil
-import tempfile
 from datetime import datetime, time, timedelta
 from decimal import Decimal
 from io import BytesIO
@@ -490,6 +489,26 @@ class SettingsTests(TestCase):
         self.assertTrue(self.profile.is_public)
         self.assertEqual(self.profile.telegram_url, "https://t.me/clay_studio")
 
+    def test_shift_lunch_and_express_limit_are_saved(self):
+        response = self.client.post(
+            reverse("settings"),
+            self.profile_payload(
+                work_start_time="09:00",
+                work_end_time="18:00",
+                lunch_start_time="13:00",
+                lunch_end_time="14:00",
+                max_express_slots="4",
+            ),
+        )
+        self.assertRedirects(response, reverse("settings"))
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.work_start_time, time(9, 0))
+        self.assertEqual(self.profile.work_end_time, time(18, 0))
+        self.assertEqual(self.profile.lunch_start_time, time(13, 0))
+        self.assertEqual(self.profile.lunch_end_time, time(14, 0))
+        self.assertEqual(self.profile.max_express_slots, 4)
+        self.assertEqual(self.profile.work_hours, "09:00 - 18:00")
+
     def test_company_can_be_hidden_from_showcase(self):
         self.client.post(
             reverse("settings"), self.profile_payload(is_public="")
@@ -667,6 +686,11 @@ class PublicPageTests(TestCase):
         cls.profile.address = "г. Казань, ул. Гончарная, 1"
         cls.profile.theme = MasterProfile.THEME_EMERALD
         cls.profile.work_hours = "10:00 - 19:00"
+        cls.profile.work_days = "Без выходных (Ежедневно)"
+        cls.profile.work_start_time = time(10, 0)
+        cls.profile.work_end_time = time(19, 0)
+        cls.profile.lunch_start_time = time(13, 0)
+        cls.profile.lunch_end_time = time(14, 0)
         cls.profile.save()
 
         cls.active_service = Service.objects.create(
@@ -775,6 +799,26 @@ class PublicPageTests(TestCase):
         self.assertEqual(order.total_amount, Decimal("3500.00"))
         self.assertEqual(order.paid_amount, Decimal("0.00"))
         self.assertEqual(order.payment_method, Order.PAYMENT_NONE)
+        self.assertEqual(order.duration_minutes, 120)
+        self.assertFalse(order.is_overbook)
+
+    def test_booking_during_lunch_is_rejected(self):
+        lunch = local_at(1, 13, 30).strftime("%Y-%m-%dT%H:%M")
+        response = self.client.post(
+            self.url, self.booking_payload(scheduled_at=lunch)
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("scheduled_at", response.context["form"].errors)
+        self.assertFalse(Order.objects.filter(owner=self.user).exists())
+
+    def test_booking_outside_shift_is_rejected(self):
+        early = local_at(1, 9, 0).strftime("%Y-%m-%dT%H:%M")
+        response = self.client.post(
+            self.url, self.booking_payload(scheduled_at=early)
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("scheduled_at", response.context["form"].errors)
+        self.assertFalse(Order.objects.filter(owner=self.user).exists())
 
     def test_existing_client_matched_by_phone_format(self):
         existing = Client.objects.create(

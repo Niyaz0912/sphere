@@ -127,8 +127,20 @@ class MasterProfileForm(BootstrapFormMixin, forms.ModelForm):
             "theme",
             "work_days",
             "work_hours",
+            "work_start_time",
+            "work_end_time",
+            "lunch_start_time",
+            "lunch_end_time",
+            "max_express_slots",
             "is_public",
         ]
+        labels = {
+            "work_start_time": "Начало смены",
+            "work_end_time": "Конец смены",
+            "lunch_start_time": "Начало обеда",
+            "lunch_end_time": "Конец обеда",
+            "max_express_slots": "Экспресс-записей в день",
+        }
         widgets = {
             "slug": forms.TextInput(attrs={"placeholder": "demo-service"}),
             "business_name": forms.TextInput(
@@ -147,6 +159,21 @@ class MasterProfileForm(BootstrapFormMixin, forms.ModelForm):
             ),
             "work_days": forms.Select(),
             "work_hours": forms.TextInput(attrs={"placeholder": "09:00 - 20:00"}),
+            "work_start_time": forms.TimeInput(
+                format="%H:%M", attrs={"type": "time"}
+            ),
+            "work_end_time": forms.TimeInput(
+                format="%H:%M", attrs={"type": "time"}
+            ),
+            "lunch_start_time": forms.TimeInput(
+                format="%H:%M", attrs={"type": "time"}
+            ),
+            "lunch_end_time": forms.TimeInput(
+                format="%H:%M", attrs={"type": "time"}
+            ),
+            "max_express_slots": forms.NumberInput(
+                attrs={"min": "0", "step": "1"}
+            ),
             "theme": forms.RadioSelect,
             "is_public": forms.CheckboxInput,
         }
@@ -157,6 +184,27 @@ class MasterProfileForm(BootstrapFormMixin, forms.ModelForm):
             self.fields["org_type"].required = False
         if "work_days" in self.fields:
             self.fields["work_days"].required = False
+
+        if self.instance and self.instance.pk:
+            shift_start, shift_end = self.instance.get_shift_times()
+            lunch = self.instance.get_lunch_times()
+            self.fields["work_start_time"].initial = (
+                self.instance.work_start_time or shift_start
+            )
+            self.fields["work_end_time"].initial = (
+                self.instance.work_end_time or shift_end
+            )
+            self.fields["lunch_start_time"].initial = (
+                self.instance.lunch_start_time or (lunch[0] if lunch else None)
+            )
+            self.fields["lunch_end_time"].initial = (
+                self.instance.lunch_end_time or (lunch[1] if lunch else None)
+            )
+        self.fields["work_start_time"].required = False
+        self.fields["work_end_time"].required = False
+        self.fields["lunch_start_time"].required = False
+        self.fields["lunch_end_time"].required = False
+        self.fields["max_express_slots"].required = False
 
     def clean_slug(self):
         raw = (self.cleaned_data.get("slug") or "").strip()
@@ -200,6 +248,51 @@ class MasterProfileForm(BootstrapFormMixin, forms.ModelForm):
     def clean_work_hours(self):
         value = (self.cleaned_data.get("work_hours") or "").strip()
         return value or "09:00 - 20:00"
+
+    def clean_max_express_slots(self):
+        value = self.cleaned_data.get("max_express_slots")
+        if value is None:
+            return self.instance.max_express_slots or 3
+        if value < 0:
+            raise forms.ValidationError(
+                "Лимит экспресс-записей не может быть отрицательным."
+            )
+        if value > 50:
+            raise forms.ValidationError(
+                "Слишком большой лимит экспресс-записей (максимум 50)."
+            )
+        return value
+
+    def clean(self):
+        cleaned = super().clean()
+        start = cleaned.get("work_start_time")
+        end = cleaned.get("work_end_time")
+        lunch_start = cleaned.get("lunch_start_time")
+        lunch_end = cleaned.get("lunch_end_time")
+
+        if start and end and start >= end:
+            self.add_error(
+                "work_end_time", "Конец смены должен быть позже начала."
+            )
+        if bool(lunch_start) != bool(lunch_end):
+            self.add_error(
+                "lunch_end_time",
+                "Укажите и начало, и конец обеденного перерыва.",
+            )
+        elif lunch_start and lunch_end:
+            if lunch_start >= lunch_end:
+                self.add_error(
+                    "lunch_end_time",
+                    "Конец обеда должен быть позже начала.",
+                )
+            elif start and end and (
+                lunch_start < start or lunch_end > end
+            ):
+                self.add_error(
+                    "lunch_start_time",
+                    "Обеденный перерыв должен быть внутри смены.",
+                )
+        return cleaned
 
 
 class ClientForm(BootstrapFormMixin, forms.ModelForm):
@@ -286,13 +379,12 @@ class PublicBookingForm(BootstrapFormMixin, forms.Form):
             "%Y-%m-%d %H:%M",
             "%Y-%m-%dT%H:%M:%S",
         ],
-        widget=forms.DateTimeInput(
-            format="%Y-%m-%dT%H:%M", attrs={"type": "datetime-local"}
-        ),
+        widget=forms.HiddenInput,
     )
     website = forms.CharField(required=False, widget=forms.HiddenInput)
 
-    def __init__(self, *args, services=None, **kwargs):
+    def __init__(self, *args, services=None, owner=None, **kwargs):
+        self.owner = owner
         super().__init__(*args, **kwargs)
         self.fields["service"].queryset = (
             services if services is not None else Service.objects.none()
@@ -328,5 +420,19 @@ class PublicBookingForm(BootstrapFormMixin, forms.Form):
             raise forms.ValidationError(
                 "Запись открыта не более чем на 180 дней вперёд."
             )
+
+        service = self.cleaned_data.get("service")
+        if service is None:
+            return scheduled
+
+        from shop.scheduling import BookingError, validate_booking
+
+        owner = self.owner or service.owner
+        profile = MasterProfile.for_user(owner)
+        try:
+            slot = validate_booking(profile, service, scheduled)
+        except BookingError as error:
+            raise forms.ValidationError(str(error)) from error
+        self.booking_slot = slot
         return scheduled
 

@@ -9,6 +9,8 @@ class ServicePhotoAdmin(admin.ModelAdmin):
     list_filter = ("service__owner",)
     search_fields = ("caption", "service__name")
     ordering = ("service", "order", "id")
+
+
 @admin.register(PipelineStage)
 class PipelineStageAdmin(admin.ModelAdmin):
     list_display = ("name", "owner", "order", "color", "is_final")
@@ -26,9 +28,10 @@ class ServiceAdmin(admin.ModelAdmin):
         "old_price",
         "cost_price",
         "duration_minutes",
+        "is_express",
         "is_active",
     )
-    list_filter = ("owner", "is_active")
+    list_filter = ("owner", "is_active", "is_express")
     search_fields = ("name", "owner__username")
     list_editable = ("price", "old_price", "cost_price", "is_active")
 
@@ -60,9 +63,10 @@ class OrderAdmin(admin.ModelAdmin):
         "total_amount",
         "paid_amount",
         "payment_method",
+        "is_overbook",
         "owner",
     )
-    list_filter = ("owner", "stage", "payment_method")
+    list_filter = ("owner", "stage", "payment_method", "is_overbook")
     search_fields = ("client__name", "client__phone", "service_name", "work_details")
     date_hierarchy = "scheduled_at"
     raw_id_fields = ("client", "service", "stage")

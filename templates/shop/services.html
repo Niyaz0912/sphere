@@ -114,6 +114,9 @@
                         data-service-old-price="{{ service.old_price|default_if_none:'' }}"
                         data-service-cost="{{ service.cost_price }}"
                         data-service-duration="{{ service.duration_minutes }}"
+                        data-service-express="{% if service.is_express %}1{% else %}0{% endif %}"
+                        data-service-pause-start="{{ service.pause_start_min|default_if_none:'' }}"
+                        data-service-pause-duration="{{ service.pause_duration_min|default_if_none:'' }}"
                         data-service-active="{% if service.is_active %}1{% else %}0{% endif %}">
                   {% svg_icon "edit" 15 %}
                 </button>
@@ -153,7 +156,7 @@
 
 {# ------------------------------ Модалка услуги ------------------------------ #}
 <div class="modal fade" id="serviceModal" tabindex="-1" aria-labelledby="service-modal-title" aria-hidden="true">
-  <div class="modal-dialog modal-dialog-centered">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
     <div class="modal-content">
       <form id="service-form" method="post" action="{% url 'shop:service_save' %}" data-ajax-form="service-save" novalidate>
         {% csrf_token %}
@@ -199,6 +202,29 @@
               <span class="invalid-feedback d-block" data-field-error="duration_minutes"></span>
             </div>
           </div>
+
+          <label class="form-check form-check-card mb-3" for="{{ service_form.is_express.id_for_label }}">
+            {{ service_form.is_express }}
+            <span>
+              <span class="form-check-card__title">Экспресс-услуга (5–15 минут)</span>
+              <span class="form-check-card__desc">Можно вклинить в свободное окно или поверх графика в пределах дневного лимита.</span>
+            </span>
+          </label>
+          <span class="invalid-feedback d-block" data-field-error="is_express"></span>
+
+          <div class="form-grid form-grid--2">
+            <div class="mb-3">
+              <label class="form-label" for="{{ service_form.pause_start_min.id_for_label }}">Пауза через, мин</label>
+              {{ service_form.pause_start_min }}
+              <span class="invalid-feedback d-block" data-field-error="pause_start_min"></span>
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="{{ service_form.pause_duration_min.id_for_label }}">Длительность паузы, мин</label>
+              {{ service_form.pause_duration_min }}
+              <span class="invalid-feedback d-block" data-field-error="pause_duration_min"></span>
+            </div>
+          </div>
+          <div class="form-text mb-3">Технологическая пауза для длинных услуг: в это окно можно записать другого клиента.</div>
 
           <label class="form-check form-check-card" for="{{ service_form.is_active.id_for_label }}">
             {{ service_form.is_active }}

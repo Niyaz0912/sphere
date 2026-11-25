@@ -28,6 +28,16 @@ urlpatterns = [
         views.service_photo_delete,
         name="service_photo_delete",
     ),
+    path(
+        "api/masters/<int:master_id>/services/<int:service_id>/days/",
+        views.available_days,
+        name="available_days",
+    ),
+    path(
+        "api/masters/<int:master_id>/services/<int:service_id>/slots/",
+        views.available_slots,
+        name="available_slots",
+    ),
     path("services/export/", views.service_export, name="service_export"),
     path("services/template/", views.service_template, name="service_template"),
     path("services/import/", views.service_import, name="service_import"),

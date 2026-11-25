@@ -296,6 +296,16 @@
     if (active) {
       active.checked = true;
     }
+    var express = byId("id_is_express");
+    if (express) {
+      express.checked = false;
+    }
+    ["id_pause_start_min", "id_pause_duration_min"].forEach(function (id) {
+      var input = byId(id);
+      if (input) {
+        input.value = "";
+      }
+    });
     var title = byId("service-modal-title");
     if (title) {
       title.textContent = "Новая услуга";
@@ -325,6 +335,18 @@
     }
     byId("id_cost_price").value = button.getAttribute("data-service-cost") || "";
     byId("id_duration_minutes").value = button.getAttribute("data-service-duration") || "60";
+    var express = byId("id_is_express");
+    if (express) {
+      express.checked = button.getAttribute("data-service-express") === "1";
+    }
+    var pauseStart = byId("id_pause_start_min");
+    if (pauseStart) {
+      pauseStart.value = button.getAttribute("data-service-pause-start") || "";
+    }
+    var pauseDuration = byId("id_pause_duration_min");
+    if (pauseDuration) {
+      pauseDuration.value = button.getAttribute("data-service-pause-duration") || "";
+    }
     var active = byId("id_is_active");
     if (active) {
       active.checked = button.getAttribute("data-service-active") === "1";
@@ -434,6 +456,459 @@
     var name = byId("promo-delete-name");
     if (name) {
       name.textContent = button.getAttribute("data-promo-title") || "";
+    }
+  }
+
+  function setupBookingScheduler() {
+    var form = byId("booking-form");
+    if (!form) {
+      return;
+    }
+    var serviceSelect = byId("id_service");
+    var scheduledInput = form.querySelector("input[name='scheduled_at']");
+    if (!serviceSelect || !scheduledInput) {
+      return;
+    }
+    var apiBase = form.getAttribute("data-api-base") || "";
+    if (!apiBase) {
+      return;
+    }
+
+    var calendarStep = form.querySelector('[data-booking-step="calendar"]');
+    var slotsStep = form.querySelector('[data-booking-step="slots"]');
+    var contactsStep = form.querySelector('[data-booking-step="contacts"]');
+    var monthLabel = form.querySelector("[data-calendar-month]");
+    var grid = form.querySelector("[data-calendar-grid]");
+    var calendarHint = form.querySelector("[data-calendar-hint]");
+    var slotsBox = form.querySelector("[data-booking-slots]");
+    var slotsHint = form.querySelector("[data-slots-hint]");
+    var selectedBox = form.querySelector("[data-selected-slot]");
+    var selectedText = form.querySelector("[data-selected-slot-text]");
+    var prevButton = form.querySelector("[data-calendar-prev]");
+    var nextButton = form.querySelector("[data-calendar-next]");
+    var nameInput = byId("id_name");
+
+    var serverToday = form.getAttribute("data-today") || "";
+    var todayDate = serverToday
+      ? new Date(serverToday + "T00:00:00")
+      : new Date();
+    var currentMonth = new Date(
+      todayDate.getFullYear(),
+      todayDate.getMonth(),
+      1
+    );
+    var maxMonth = new Date(
+      todayDate.getFullYear(),
+      todayDate.getMonth() + 6,
+      1
+    );
+    var selectedDate = "";
+    var selectedTime = "";
+    var dayData = {};
+    var requestSeq = 0;
+
+    function pad(value) {
+      return String(value).padStart(2, "0");
+    }
+
+    function monthKey(dateObj) {
+      return dateObj.getFullYear() + "-" + pad(dateObj.getMonth() + 1);
+    }
+
+    function isoDate(dateObj) {
+      return (
+        dateObj.getFullYear() +
+        "-" +
+        pad(dateObj.getMonth() + 1) +
+        "-" +
+        pad(dateObj.getDate())
+      );
+    }
+
+    function formatMonth(dateObj) {
+      var text = new Intl.DateTimeFormat("ru-RU", {
+        month: "long",
+        year: "numeric"
+      }).format(dateObj);
+      return text.charAt(0).toUpperCase() + text.slice(1);
+    }
+
+    function formatSelectedDate(iso) {
+      var parts = iso.split("-");
+      return parts[2] + "." + parts[1] + "." + parts[0];
+    }
+
+    function setText(node, text) {
+      if (node) {
+        node.textContent = text;
+      }
+    }
+
+    function setHint(node, text) {
+      if (!node) {
+        return;
+      }
+      node.textContent = text || "";
+      node.hidden = !text;
+    }
+
+    function setStep(node, visible) {
+      if (node) {
+        node.hidden = !visible;
+      }
+    }
+
+    function apiUrl(kind) {
+      var base = apiBase.replace(/\/$/, "");
+      return base + "/" + encodeURIComponent(serviceSelect.value) + "/" + kind + "/";
+    }
+
+    function fetchJson(url) {
+      return fetch(url, {
+        headers: { Accept: "application/json" },
+        credentials: "same-origin"
+      }).then(function (response) {
+        return response
+          .json()
+          .catch(function () {
+            return null;
+          })
+          .then(function (payload) {
+            if (!response.ok || !payload || payload.ok === false) {
+              throw new Error(
+                (payload && payload.error) ||
+                  "Не удалось загрузить расписание."
+              );
+            }
+            return payload;
+          });
+      });
+    }
+
+    function resetSlotSelection() {
+      selectedTime = "";
+      scheduledInput.value = "";
+      if (slotsBox) {
+        slotsBox.innerHTML = "";
+      }
+      if (selectedBox) {
+        selectedBox.hidden = true;
+      }
+      form.querySelectorAll(".booking-slot.is-selected").forEach(function (button) {
+        button.classList.remove("is-selected");
+      });
+      setStep(contactsStep, false);
+    }
+
+    function resetDateSelection() {
+      selectedDate = "";
+      resetSlotSelection();
+      setStep(slotsStep, false);
+      setHint(slotsHint, "");
+    }
+
+    function renderCalendar() {
+      if (!grid) {
+        return;
+      }
+      setText(monthLabel, formatMonth(currentMonth));
+      grid.innerHTML = "";
+      var firstDay = new Date(
+        currentMonth.getFullYear(),
+        currentMonth.getMonth(),
+        1
+      );
+      var offset = (firstDay.getDay() + 6) % 7;
+      for (var emptyIndex = 0; emptyIndex < offset; emptyIndex += 1) {
+        var empty = document.createElement("span");
+        empty.className = "booking-calendar__empty";
+        grid.appendChild(empty);
+      }
+
+      var daysInMonth = new Date(
+        currentMonth.getFullYear(),
+        currentMonth.getMonth() + 1,
+        0
+      ).getDate();
+      var availableCount = 0;
+
+      for (var day = 1; day <= daysInMonth; day += 1) {
+        var dateObj = new Date(
+          currentMonth.getFullYear(),
+          currentMonth.getMonth(),
+          day
+        );
+        var iso = isoDate(dateObj);
+        var info = dayData[iso] || {
+          available: false,
+          reason: "Нет данных"
+        };
+        var button = document.createElement("button");
+        button.type = "button";
+        button.className = "booking-calendar__day";
+        button.textContent = String(day);
+
+        if (iso === serverToday) {
+          button.classList.add("is-today");
+        }
+        if (info.available) {
+          availableCount += 1;
+          button.classList.add("is-available");
+          button.addEventListener(
+            "click",
+            (function (dateIso) {
+              return function () {
+                chooseDate(dateIso);
+              };
+            })(iso)
+          );
+        } else {
+          button.disabled = true;
+          button.title = info.reason || "Недоступно";
+        }
+        if (iso === selectedDate) {
+          button.classList.add("is-selected");
+        }
+
+        var label = formatSelectedDate(iso);
+        if (info.reason) {
+          label += ", " + info.reason;
+        }
+        button.setAttribute("aria-label", label);
+        grid.appendChild(button);
+      }
+
+      if (prevButton) {
+        prevButton.disabled =
+          monthKey(currentMonth) <= monthKey(todayDate);
+      }
+      if (nextButton) {
+        nextButton.disabled =
+          monthKey(currentMonth) >= monthKey(maxMonth);
+      }
+      if (!calendarHint) {
+        return;
+      }
+      if (availableCount === 0) {
+        setHint(
+          calendarHint,
+          "В этом месяце нет свободных дат для выбранной услуги."
+        );
+      } else if (!selectedDate) {
+        setHint(calendarHint, "Выберите свободную дату.");
+      }
+    }
+
+    function loadMonth() {
+      if (!serviceSelect.value) {
+        return;
+      }
+      var seq = ++requestSeq;
+      setHint(calendarHint, "Загрузка свободных дат…");
+      if (grid) {
+        grid.innerHTML = "";
+      }
+      fetchJson(apiUrl("days") + "?month=" + monthKey(currentMonth))
+        .then(function (payload) {
+          if (seq !== requestSeq) {
+            return;
+          }
+          dayData = {};
+          (payload.days || []).forEach(function (item) {
+            dayData[item.date] = item;
+          });
+          renderCalendar();
+        })
+        .catch(function (error) {
+          if (seq !== requestSeq) {
+            return;
+          }
+          dayData = {};
+          renderCalendar();
+          setHint(calendarHint, error.message);
+        });
+    }
+
+    function renderSlots(payload) {
+      if (slotsBox) {
+        slotsBox.innerHTML = "";
+      }
+      var details =
+        payload.slot_details ||
+        (payload.slots || []).map(function (time) {
+          return { time: time, is_overbook: false };
+        });
+
+      if (!details.length) {
+        setHint(
+          slotsHint,
+          payload.message || "На эту дату нет свободного времени."
+        );
+        return;
+      }
+
+      details.forEach(function (item) {
+        var button = document.createElement("button");
+        button.type = "button";
+        button.className =
+          "booking-slot" + (item.is_overbook ? " is-overbook" : "");
+        button.textContent = item.time;
+        if (item.is_overbook) {
+          var flag = document.createElement("span");
+          flag.className = "booking-slot__flag";
+          flag.textContent = "вклинивание";
+          button.appendChild(flag);
+        }
+        button.addEventListener("click", function () {
+          chooseSlot(item.time, item.is_overbook, button);
+        });
+        if (slotsBox) {
+          slotsBox.appendChild(button);
+        }
+      });
+
+      var hint = payload.is_express
+        ? "Экспресс-услуга: можно выбрать свободное окно или вклинивание."
+        : "Выберите удобное время.";
+      if (
+        payload.is_express &&
+        payload.overbook_remaining !== null &&
+        payload.overbook_remaining !== undefined
+      ) {
+        hint += " Осталось вклиниваний: " + payload.overbook_remaining + ".";
+      }
+      setHint(slotsHint, hint);
+    }
+
+    function chooseDate(iso) {
+      selectedDate = iso;
+      resetSlotSelection();
+      setStep(slotsStep, true);
+      setHint(slotsHint, "Загрузка свободного времени…");
+      renderCalendar();
+
+      var seq = ++requestSeq;
+      fetchJson(apiUrl("slots") + "?date=" + encodeURIComponent(iso))
+        .then(function (payload) {
+          if (seq !== requestSeq || selectedDate !== iso) {
+            return;
+          }
+          renderSlots(payload);
+        })
+        .catch(function (error) {
+          if (seq !== requestSeq) {
+            return;
+          }
+          setHint(slotsHint, error.message);
+        });
+    }
+
+    function chooseSlot(time, isOverbook, button) {
+      selectedTime = time;
+      scheduledInput.value = selectedDate + "T" + time;
+      form.querySelectorAll(".booking-slot.is-selected").forEach(function (node) {
+        node.classList.remove("is-selected");
+      });
+      if (button) {
+        button.classList.add("is-selected");
+      }
+      if (selectedBox) {
+        selectedBox.hidden = false;
+      }
+      if (selectedText) {
+        selectedText.textContent =
+          formatSelectedDate(selectedDate) +
+          ", " +
+          time +
+          (isOverbook ? " · вклинивание" : "");
+      }
+      setStep(contactsStep, true);
+      setHint(slotsHint, "Время выбрано. Осталось указать контакты.");
+      if (nameInput) {
+        nameInput.focus({ preventScroll: true });
+      }
+    }
+
+    function onServiceChange() {
+      resetDateSelection();
+      if (!serviceSelect.value) {
+        setStep(calendarStep, false);
+        setHint(calendarHint, "Сначала выберите услугу.");
+        setText(monthLabel, "—");
+        if (grid) {
+          grid.innerHTML = "";
+        }
+        return;
+      }
+      currentMonth = new Date(
+        todayDate.getFullYear(),
+        todayDate.getMonth(),
+        1
+      );
+      setStep(calendarStep, true);
+      loadMonth();
+    }
+
+    if (prevButton) {
+      prevButton.addEventListener("click", function () {
+        currentMonth = new Date(
+          currentMonth.getFullYear(),
+          currentMonth.getMonth() - 1,
+          1
+        );
+        resetDateSelection();
+        loadMonth();
+      });
+    }
+    if (nextButton) {
+      nextButton.addEventListener("click", function () {
+        currentMonth = new Date(
+          currentMonth.getFullYear(),
+          currentMonth.getMonth() + 1,
+          1
+        );
+        resetDateSelection();
+        loadMonth();
+      });
+    }
+    serviceSelect.addEventListener("change", onServiceChange);
+
+    form.addEventListener("submit", function (event) {
+      if (!serviceSelect.value) {
+        event.preventDefault();
+        setStep(calendarStep, true);
+        setHint(calendarHint, "Сначала выберите услугу.");
+        serviceSelect.focus();
+        return;
+      }
+      if (!scheduledInput.value) {
+        event.preventDefault();
+        setStep(calendarStep, true);
+        setHint(calendarHint, "Выберите дату и время записи.");
+        if (grid) {
+          grid.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      }
+    });
+
+    var initialScheduled = (
+      form.getAttribute("data-selected-scheduled") || ""
+    ).trim();
+    var scheduledLooksValid =
+      /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(initialScheduled);
+    if (scheduledLooksValid) {
+      var parts = initialScheduled.replace(" ", "T").split("T");
+      selectedDate = parts[0];
+      selectedTime = parts[1].slice(0, 5);
+      if (selectedBox) {
+        selectedBox.hidden = false;
+      }
+      if (selectedText) {
+        selectedText.textContent =
+          formatSelectedDate(selectedDate) + ", " + selectedTime;
+      }
+    } else {
+      onServiceChange();
     }
   }
 
@@ -1026,6 +1501,7 @@
           event.preventDefault();
           var serviceId = link.getAttribute("data-book-service");
           bookingService.value = serviceId;
+          bookingService.dispatchEvent(new Event("change", { bubbles: true }));
           try {
             var url = new URL(window.location.href);
             url.searchParams.set("service", serviceId);
@@ -1034,7 +1510,7 @@
           } catch (error) {
             /* без URL API форма всё равно уже выбрана */
           }
-          scrollToBooking("id_name");
+          scrollToBooking("id_service");
         });
       });
 
@@ -1042,6 +1518,7 @@
         link.addEventListener("click", function (event) {
           event.preventDefault();
           bookingService.value = "";
+          bookingService.dispatchEvent(new Event("change", { bubbles: true }));
           try {
             var url = new URL(window.location.href);
             url.searchParams.delete("service");
@@ -1056,7 +1533,7 @@
 
       try {
         if (new URL(window.location.href).searchParams.has("service")) {
-          scrollToBooking("id_name");
+          scrollToBooking("id_service");
         }
       } catch (error) {
         /* без URL API остаётся обычная якорная навигация */
@@ -1066,6 +1543,9 @@
     // Витрина услуг: горизонтальная карусель и лайтбокс фотографий.
     setupServicesCarousel();
     setupPublicPhotoLightbox();
+
+    // Пошаговая запись: услуга → календарь → слоты → контакты.
+    setupBookingScheduler();
 
     // Имя выбранного файла в зоне загрузки.
     document.querySelectorAll(".upload-drop input[type='file']").forEach(function (input) {

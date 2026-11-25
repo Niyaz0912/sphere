@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
-from django.db.models import F
+from django.db.models import F, Q
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -20,6 +20,7 @@ from core.models import Client, MasterProfile
 from core.templatetags.sfera import rub
 
 from . import analytics as analytics_service
+from . import scheduling
 from .assistant import build_suggestions
 from .excel import export_workbook, import_workbook, template_workbook
 from .forms import (
@@ -603,6 +604,121 @@ def service_photo_delete(request, pk):
             "ok": True,
             "message": "Фотография удалена.",
             "redirect": f"{reverse('shop:services')}?photos={service_id}",
+        }
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Публичное расписание: доступные даты и слоты
+# --------------------------------------------------------------------------- #
+
+
+def _schedule_context(master_id, service_id):
+    profiles = list(
+        MasterProfile.objects.filter(
+            Q(user_id=master_id) | Q(pk=master_id)
+        )
+    )
+    if not profiles:
+        raise Http404("Мастер не найден")
+    service = get_object_or_404(
+        Service,
+        pk=service_id,
+        owner_id__in=[profile.user_id for profile in profiles],
+        is_active=True,
+    )
+    profile = next(
+        profile
+        for profile in profiles
+        if profile.user_id == service.owner_id
+    )
+    return profile, service
+
+
+def available_days(request, master_id, service_id):
+    """JSON: доступные даты месяца для услуги мастера."""
+    profile, service = _schedule_context(master_id, service_id)
+    month_raw = request.GET.get("month") or timezone.localdate().strftime(
+        "%Y-%m"
+    )
+    try:
+        month_start = datetime.strptime(month_raw, "%Y-%m").date()
+    except ValueError:
+        return JsonResponse(
+            {"ok": False, "error": "Месяц должен быть в формате ГГГГ-ММ."},
+            status=400,
+        )
+
+    days = scheduling.get_available_days(
+        profile, service, month_start.year, month_start.month
+    )
+    return JsonResponse(
+        {
+            "ok": True,
+            "master_id": master_id,
+            "service_id": service.pk,
+            "month": f"{month_start.year:04d}-{month_start.month:02d}",
+            "days": days,
+            "available_dates": [
+                item["date"] for item in days if item["available"]
+            ],
+        }
+    )
+
+
+def available_slots(request, master_id, service_id):
+    """JSON: свободные слоты на выбранную дату."""
+    profile, service = _schedule_context(master_id, service_id)
+    date_raw = (request.GET.get("date") or "").strip()
+    try:
+        day = datetime.strptime(date_raw, "%Y-%m-%d").date()
+    except ValueError:
+        return JsonResponse(
+            {"ok": False, "error": "Дата должна быть в формате ГГГГ-ММ-ДД."},
+            status=400,
+        )
+
+    orders = scheduling.get_orders_for_day(profile.user, day)
+    slots = scheduling.get_slots_for_day(
+        profile, service, day, orders=orders
+    )
+    limit = profile.max_express_slots or 0
+    used = sum(1 for order in orders if order.is_overbook)
+
+    message = ""
+    today = timezone.localdate()
+    if day < today:
+        message = "Прошедшая дата."
+    elif day > today + timedelta(days=scheduling.MAX_BOOKING_DAYS):
+        message = "Запись открыта не более чем на 180 дней вперёд."
+    elif not profile.is_working_day(day):
+        message = "В этот день мастер не работает."
+    elif service.is_express and used >= limit:
+        message = "Лимит экспресс-записей на этот день исчерпан."
+    elif not slots:
+        message = "На эту дату нет свободного времени."
+
+    return JsonResponse(
+        {
+            "ok": True,
+            "master_id": master_id,
+            "service_id": service.pk,
+            "date": day.isoformat(),
+            "is_express": service.is_express,
+            "max_express_slots": limit,
+            "overbook_used": used,
+            "overbook_remaining": (
+                max(limit - used, 0) if service.is_express else None
+            ),
+            "slots": [slot.start.strftime("%H:%M") for slot in slots],
+            "slot_details": [
+                {
+                    "time": slot.start.strftime("%H:%M"),
+                    "is_overbook": slot.is_overbook,
+                }
+                for slot in slots
+            ],
+            "message": message,
         }
     )
 

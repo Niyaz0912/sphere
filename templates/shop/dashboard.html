@@ -157,7 +157,7 @@
 
       <div class="kanban-col__body">
         {% for order in column.orders %}
-          <article class="order-card {% if order.scheduled_at|date:'Y-m-d' == today|date:'Y-m-d' %}order-card--today{% endif %} {% if order.is_overdue and order.debt_amount > 0 %}order-card--overdue{% endif %}"
+          <article class="order-card {% if order.scheduled_at|date:'Y-m-d' == today|date:'Y-m-d' %}order-card--today{% endif %} {% if order.is_overdue and order.debt_amount > 0 %}order-card--overdue{% endif %} {% if order.is_overbook %}order-card--express{% endif %}"
                    data-order-card="{{ order.pk }}">
             <header class="order-card__head">
               <a class="order-card__client" href="{% url 'core:client_detail' order.client_id %}">{{ order.client.name }}</a>
@@ -171,7 +171,12 @@
             {% if order.client.identifier %}
               <p class="order-card__object">{% svg_icon "car" 14 %} {{ order.client.identifier }}</p>
             {% endif %}
-            <p class="order-card__service">{{ order.service_name|default:"Без услуги" }}</p>
+            <p class="order-card__service">
+              {% if order.is_overbook %}
+                <span class="badge text-bg-warning order-card__express" title="Экспресс-запись поверх графика">Экспресс</span>
+              {% endif %}
+              {{ order.service_name|default:"Без услуги" }}
+            </p>
             <p class="order-card__date">{% svg_icon "calendar" 14 %} {{ order.scheduled_at|date:"d.m.Y · H:i" }}</p>
 
             <dl class="order-card__money">
@@ -272,7 +277,12 @@
                 <span class="object-chip">{% svg_icon "car" 13 %} {{ order.client.identifier }}</span>
               {% else %}<span class="text-muted">—</span>{% endif %}
             </td>
-            <td data-label="Услуга">{{ order.service_name|default:"Без услуги" }}</td>
+            <td data-label="Услуга">
+              {% if order.is_overbook %}
+                <span class="badge text-bg-warning order-card__express" title="Экспресс-запись поверх графика">Экспресс</span>
+              {% endif %}
+              {{ order.service_name|default:"Без услуги" }}
+            </td>
             <td data-label="Этап">
               <span class="badge text-bg-{{ order.stage.color }}">{{ order.stage.name }}</span>
             </td>

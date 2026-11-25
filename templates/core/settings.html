@@ -57,6 +57,11 @@
       {% include "partials/form_field.html" with field=form.address %}
       {% include "partials/form_field.html" with field=form.work_days %}
       {% include "partials/form_field.html" with field=form.work_hours %}
+      {% include "partials/form_field.html" with field=form.work_start_time %}
+      {% include "partials/form_field.html" with field=form.work_end_time %}
+      {% include "partials/form_field.html" with field=form.lunch_start_time %}
+      {% include "partials/form_field.html" with field=form.lunch_end_time %}
+      {% include "partials/form_field.html" with field=form.max_express_slots %}
     </div>
 
     <fieldset class="mb-3">
@@ -100,7 +105,7 @@
 
     <div class="card info-card">
       <h2>{% svg_icon "clock" 17 %} Часы работы</h2>
-      <p class="card-hint">Показываются на странице рядом с адресом. Формат свободный: «09:00 - 20:00» или «Пн–Сб, 10:00–19:00».</p>
+      <p class="card-hint">Начало и конец смены, обед и лимит экспресс-записей используются для расчёта свободных слотов. Текст «Часы работы» показывается клиентам на странице.</p>
     </div>
 
     <div class="card info-card">

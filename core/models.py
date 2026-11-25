@@ -1,6 +1,7 @@
 """Профиль мастера и клиентская база Сфера."""
 
 import re
+from datetime import time
 from decimal import Decimal
 
 from django.conf import settings
@@ -15,6 +16,9 @@ SLUG_VALIDATOR = RegexValidator(
 )
 
 PHONE_RE = re.compile(r"[^\d+]")
+TIME_RANGE_RE = re.compile(
+    r"(\d{1,2})[:.](\d{2})\s*[-–—]\s*(\d{1,2})[:.](\d{2})"
+)
 
 
 def phone_digits(phone: str) -> str:
@@ -125,6 +129,23 @@ class MasterProfile(models.Model):
     )
     work_days = models.CharField("Рабочие дни", max_length=64, choices=WORK_DAYS_CHOICES, default="Пн–Пт")
     work_hours = models.CharField("Часы работы", max_length=64, default="09:00 - 20:00")
+    work_start_time = models.TimeField(
+        "Начало смены", null=True, blank=True
+    )
+    work_end_time = models.TimeField(
+        "Конец смены", null=True, blank=True
+    )
+    lunch_start_time = models.TimeField(
+        "Начало обеда", null=True, blank=True
+    )
+    lunch_end_time = models.TimeField(
+        "Конец обеда", null=True, blank=True
+    )
+    max_express_slots = models.PositiveIntegerField(
+        "Лимит экспресс-записей в день",
+        default=3,
+        help_text="Сколько экспресс-записей можно вклинить поверх графика за день.",
+    )
     is_public = models.BooleanField(
         "Показывать на главной странице «Сферы»",
         default=True,
@@ -148,7 +169,95 @@ class MasterProfile(models.Model):
             )
         if self.telegram:
             self.telegram = self.telegram.strip()
+        if self.work_start_time and self.work_end_time:
+            self.work_hours = (
+                f"{self.work_start_time.strftime('%H:%M')} - "
+                f"{self.work_end_time.strftime('%H:%M')}"
+            )
         super().save(*args, **kwargs)
+
+    def get_shift_times(self):
+        """Возвращает начало и конец смены.
+
+        Новые поля имеют приоритет, а для старых профилей часы разбираются
+        из свободного поля work_hours.
+        """
+        if self.work_start_time and self.work_end_time:
+            if self.work_start_time < self.work_end_time:
+                return self.work_start_time, self.work_end_time
+        match = TIME_RANGE_RE.search(self.work_hours or "")
+        if match:
+            start_hour, start_minute, end_hour, end_minute = (
+                int(part) for part in match.groups()
+            )
+            if 0 <= start_hour <= 23 and 0 <= end_hour <= 23:
+                start = time(start_hour, start_minute)
+                end = time(end_hour, end_minute)
+                if start < end:
+                    return start, end
+        return time(9, 0), time(18, 0)
+
+    def get_lunch_times(self):
+        """Возвращает окно обеда; по умолчанию 13:00–14:00."""
+        if self.lunch_start_time and self.lunch_end_time:
+            if self.lunch_start_time == self.lunch_end_time:
+                return None
+            if self.lunch_start_time < self.lunch_end_time:
+                return self.lunch_start_time, self.lunch_end_time
+        return time(13, 0), time(14, 0)
+
+    def get_working_weekdays(self):
+        """Множество рабочих дней недели (Пн=0 … Вс=6)."""
+        value = (self.work_days or "").replace("–", "-").replace("—", "-")
+        lowered = value.casefold()
+        if "без выходных" in lowered or "ежедневно" in lowered:
+            return set(range(7))
+        if "пн-пт" in lowered:
+            return {0, 1, 2, 3, 4}
+        if "пн-сб" in lowered:
+            return {0, 1, 2, 3, 4, 5}
+        if "вт-вс" in lowered:
+            return {1, 2, 3, 4, 5, 6}
+        if "по предварительной записи" in lowered:
+            return set(range(7))
+        return {0, 1, 2, 3, 4}
+
+    def is_working_day(self, day) -> bool:
+        return day.weekday() in self.get_working_weekdays()
+
+    @property
+    def work_start(self):
+        return self.get_shift_times()[0]
+
+    @work_start.setter
+    def work_start(self, value):
+        self.work_start_time = value
+
+    @property
+    def work_end(self):
+        return self.get_shift_times()[1]
+
+    @work_end.setter
+    def work_end(self, value):
+        self.work_end_time = value
+
+    @property
+    def lunch_start(self):
+        lunch = self.get_lunch_times()
+        return lunch[0] if lunch else None
+
+    @lunch_start.setter
+    def lunch_start(self, value):
+        self.lunch_start_time = value
+
+    @property
+    def lunch_end(self):
+        lunch = self.get_lunch_times()
+        return lunch[1] if lunch else None
+
+    @lunch_end.setter
+    def lunch_end(self, value):
+        self.lunch_end_time = value
 
     def get_absolute_url(self) -> str:
         return reverse("public_master", kwargs={"slug": self.slug})

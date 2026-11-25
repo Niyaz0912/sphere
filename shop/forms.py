@@ -19,6 +19,9 @@ class ServiceForm(BootstrapFormMixin, forms.ModelForm):
             "old_price",
             "cost_price",
             "duration_minutes",
+            "is_express",
+            "pause_start_min",
+            "pause_duration_min",
             "is_active",
         ]
         labels = {
@@ -27,6 +30,9 @@ class ServiceForm(BootstrapFormMixin, forms.ModelForm):
             "old_price": "Старая цена, ₽",
             "cost_price": "Себестоимость, ₽",
             "duration_minutes": "Длительность, мин",
+            "is_express": "Экспресс-услуга (5–15 минут)",
+            "pause_start_min": "Пауза через, мин",
+            "pause_duration_min": "Длительность паузы, мин",
             "is_active": "Показывать на публичной странице",
         }
         widgets = {
@@ -43,6 +49,12 @@ class ServiceForm(BootstrapFormMixin, forms.ModelForm):
             ),
             "cost_price": forms.NumberInput(attrs={"step": "0.01", "min": "0"}),
             "duration_minutes": forms.NumberInput(attrs={"step": "5", "min": "1"}),
+            "pause_start_min": forms.NumberInput(
+                attrs={"step": "5", "min": "0", "placeholder": "Например, 45"}
+            ),
+            "pause_duration_min": forms.NumberInput(
+                attrs={"step": "5", "min": "0", "placeholder": "Например, 30"}
+            ),
         }
 
     def __init__(self, *args, owner=None, **kwargs):
@@ -88,6 +100,36 @@ class ServiceForm(BootstrapFormMixin, forms.ModelForm):
         if duration > 1440:
             raise forms.ValidationError("Длительность не может быть больше 24 часов.")
         return duration
+
+    def clean(self):
+        cleaned = super().clean()
+        duration = cleaned.get("duration_minutes")
+        is_express = cleaned.get("is_express")
+        pause_start = cleaned.get("pause_start_min")
+        pause_duration = cleaned.get("pause_duration_min")
+
+        if is_express and duration and not 5 <= duration <= 15:
+            self.add_error(
+                "duration_minutes",
+                "Экспресс-услуга должна длиться от 5 до 15 минут.",
+            )
+        if is_express and (pause_start or pause_duration):
+            self.add_error(
+                "is_express",
+                "Для экспресс-услуги технологическая пауза не нужна.",
+            )
+        if pause_start or pause_duration:
+            if not pause_start or not pause_duration:
+                self.add_error(
+                    "pause_start_min",
+                    "Укажите и время начала паузы, и её длительность.",
+                )
+            elif duration and pause_start + pause_duration >= duration:
+                self.add_error(
+                    "pause_duration_min",
+                    "Пауза должна закончиться до окончания услуги.",
+                )
+        return cleaned
 
 
 class PromoOfferForm(BootstrapFormMixin, forms.ModelForm):
@@ -334,6 +376,7 @@ class OrderForm(BootstrapFormMixin, forms.ModelForm):
         order = super().save(commit=False)
         if order.service_id:
             order.service_name = order.service.name
+            order.duration_minutes = order.service.duration_minutes
         elif "service" in self.changed_data:
             order.service_name = ""
         if commit:
