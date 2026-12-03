@@ -14,7 +14,7 @@
     <ul class="auth__features">
       <li>{% svg_icon "external" 18 %} Страница <strong>/s/ваш-адрес/</strong> для клиентов</li>
       <li>{% svg_icon "dashboard" 18 %} Готовая воронка под ваш тип услуг</li>
-      <li>{% svg_icon "wallet" 18 %} Учёт предоплат, долгов и себестоимости</li>
+      <li>{% svg_icon "wallet" 18 %} Полная оплата, статусы и себестоимость</li>
       <li>{% svg_icon "download" 18 %} Excel-обмен прайсом</li>
     </ul>
     <div class="auth__note">
@@ -54,9 +54,9 @@
                   <span class="choice-card__title">{{ radio.choice_label }}</span>
                   <span class="choice-card__desc">
                     {% if radio.data.value == "quick" %}
-                      Новая заявка → Подтверждено → В работе → Выполнено
+                      Новая заявка → Подтверждено → В работе → К оплате → Выполнено
                     {% else %}
-                      Новая заявка → Замер → Предоплата → Изготовление → Выполнено
+                      Новая заявка → Замер → В работе → К оплате → Выполнено
                     {% endif %}
                   </span>
                 </span>

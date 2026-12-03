@@ -1,9 +1,9 @@
-"""«Умный помощник»: правила, которые подсвечивают деньги и зависшие записи."""
+"""«Умный помощник»: правила, которые подсвечивают оплаты и зависшие записи."""
 
 from datetime import timedelta
 from decimal import Decimal
 
-from django.db.models import F, Max
+from django.db.models import Max
 from django.urls import reverse
 from django.utils import timezone
 
@@ -38,40 +38,41 @@ def _reminder(client, profile) -> str:
 
 
 def build_suggestions(owner, profile=None, now=None) -> list[dict]:
-    """До трёх карточек-подсказок: долги, зависшие заявки, спящие клиенты."""
+    """До трёх карточек-подсказок: оплата, зависшие заявки, спящие клиенты."""
     now = now or timezone.now()
     suggestions: list[dict] = []
 
-    # 1. Долги по завершённым заказам.
-    debts = list(
+    # 1. Заказы, которые ждут полной оплаты.
+    pending_payments = list(
         Order.objects.filter(
             owner=owner,
-            stage__is_final=True,
-            total_amount__gt=F("paid_amount"),
+            status=Order.STATUS_TO_PAY,
         )
-        .select_related("client", "stage")
-        .order_by("-scheduled_at")
+        .select_related("client")
+        .order_by("scheduled_at")
     )
-    if debts:
-        debt_total = sum((order.debt_amount for order in debts), Decimal("0.00"))
-        first = debts[0]
-        debts_label = _plural(
-            len(debts),
-            "завершённый заказ",
-            "завершённых заказа",
-            "завершённых заказов",
+    if pending_payments:
+        pending_total = sum(
+            (order.total_amount for order in pending_payments), Decimal("0.00")
+        )
+        first = pending_payments[0]
+        orders_label = _plural(
+            len(pending_payments),
+            "заказ",
+            "заказа",
+            "заказов",
         )
         suggestions.append(
             {
-                "kind": "debt",
+                "kind": "payment",
                 "icon": "wallet",
-                "title": "Остались неоплаченные заказы",
+                "title": "Заказы ждут оплаты",
                 "text": (
-                    f"{debts_label} с долгом на {rub(debt_total)}. "
-                    f"Ближайший: {first.client.name} — {rub(first.debt_amount)}."
+                    f"{orders_label} на {rub(pending_total)}. "
+                    f"Ближайший: {first.client.name} — {rub(first.total_amount)}."
                 ),
-                "url": reverse("shop:dashboard") + "?view=list&filter=done",
-                "action_label": "Открыть завершённые",
+                "url": reverse("shop:dashboard") + "?view=list&filter=to_pay",
+                "action_label": "Открыть «К оплате»",
                 "items": [],
             }
         )
@@ -80,10 +81,14 @@ def build_suggestions(owner, profile=None, now=None) -> list[dict]:
     stale_qs = (
         Order.objects.filter(
             owner=owner,
-            stage__is_final=False,
+            status__in=[
+                Order.STATUS_NEW,
+                Order.STATUS_CONFIRMED,
+                Order.STATUS_IN_PROGRESS,
+            ],
             updated_at__lt=now - timedelta(days=STALE_DAYS),
         )
-        .select_related("client", "stage")
+        .select_related("client")
         .order_by("updated_at")
     )
     stale_count = stale_qs.count()
@@ -98,7 +103,7 @@ def build_suggestions(owner, profile=None, now=None) -> list[dict]:
                 "text": (
                     f"{_plural(stale_count, 'заявка', 'заявки', 'заявок')} без движения "
                     f"больше {STALE_DAYS} дней. Дольше всех ждёт {oldest.client.name} — "
-                    f"{_plural(days, 'день', 'дня', 'дней')} на этапе «{oldest.stage.name}»."
+                    f"{_plural(days, 'день', 'дня', 'дней')} в статусе «{oldest.status_label}»."
                 ),
                 "url": reverse("shop:dashboard") + "?view=list&filter=active",
                 "action_label": "Показать активные",

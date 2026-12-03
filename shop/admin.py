@@ -59,15 +59,28 @@ class OrderAdmin(admin.ModelAdmin):
         "scheduled_at",
         "client",
         "service_name",
-        "stage",
+        "status",
+        "executor",
         "total_amount",
-        "paid_amount",
+        "is_paid",
         "payment_method",
         "is_overbook",
         "owner",
     )
-    list_filter = ("owner", "stage", "payment_method", "is_overbook")
-    search_fields = ("client__name", "client__phone", "service_name", "work_details")
+    list_filter = (
+        "owner",
+        "status",
+        "is_paid",
+        "payment_method",
+        "is_overbook",
+    )
+    search_fields = (
+        "client__name",
+        "client__phone",
+        "service_name",
+        "executor__username",
+        "work_details",
+    )
     date_hierarchy = "scheduled_at"
     raw_id_fields = ("client", "service", "stage")
     readonly_fields = ("created_at", "updated_at")

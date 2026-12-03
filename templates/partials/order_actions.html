@@ -1,0 +1,72 @@
+{% load sfera l10n %}
+<div class="order-actions">
+  {% if order.status == "new" %}
+    <a class="btn btn-sm btn-outline-primary" href="{{ order.client.phone_href }}">
+      {% svg_icon "phone" 14 %} Связаться
+    </a>
+    {% if order.client.whatsapp_url %}
+      <a class="btn btn-sm btn-outline-secondary" href="{{ order.client.whatsapp_url }}"
+         target="_blank" rel="noopener">WhatsApp</a>
+    {% endif %}
+    <form method="post" action="{% url 'shop:order_advance' order.pk %}" class="js-advance">
+      {% csrf_token %}
+      <input type="hidden" name="next" value="{{ request.get_full_path }}">
+      <button class="btn btn-sm btn-stage" type="submit">
+        {% svg_icon "check" 14 %} Подтвердить
+      </button>
+    </form>
+  {% elif order.status == "confirmed" %}
+    <form method="post" action="{% url 'shop:order_advance' order.pk %}" class="js-advance">
+      {% csrf_token %}
+      <input type="hidden" name="next" value="{{ request.get_full_path }}">
+      <button class="btn btn-sm btn-stage" type="submit">
+        {% svg_icon "arrow-right" 14 %} В работу
+      </button>
+    </form>
+  {% elif order.status == "in_progress" %}
+    <form method="post" action="{% url 'shop:order_advance' order.pk %}" class="js-advance">
+      {% csrf_token %}
+      <input type="hidden" name="next" value="{{ request.get_full_path }}">
+      <button class="btn btn-sm btn-stage" type="submit">
+        {% svg_icon "check-circle" 14 %} Завершить работу
+      </button>
+    </form>
+  {% elif order.status == "to_pay" %}
+    <button type="button" class="btn btn-sm btn-sell"
+            data-bs-toggle="modal" data-bs-target="#payModal"
+            data-pay-url="{% url 'shop:order_pay' order.pk %}"
+            data-order-label="{{ order.client.name }} · {{ order.scheduled_at|date:'d.m.Y H:i' }}"
+            data-amount="{{ order.total_amount|unlocalize }}"
+            data-cash-amount="{{ order.cash_amount|unlocalize }}"
+            data-card-amount="{{ order.card_amount|unlocalize }}"
+            data-payment="{{ order.payment_method }}">
+      {% svg_icon "wallet" 14 %} Принять оплату: {{ order.total_amount|rub }}
+    </button>
+  {% elif order.status == "done" %}
+    <span class="order-paid">
+      {% svg_icon "check-circle" 14 %} Оплачено · {{ order.total_amount|rub }}
+    </span>
+    <button type="button" class="btn btn-sm btn-outline-primary"
+            data-bs-toggle="modal" data-bs-target="#reviewModal"
+            data-review-message="{{ order.review_message }}"
+            data-review-phone="{{ order.client.phone }}"
+            data-review-name="{{ order.client.name }}">
+      {% svg_icon "sparkles" 14 %} Запросить отзыв
+    </button>
+  {% endif %}
+
+  <button type="button" class="btn btn-icon btn-sm" title="Изменить запись"
+          aria-label="Изменить запись {{ order.client.name }}"
+          data-bs-toggle="modal" data-bs-target="#orderModal"
+          data-edit-url="{% url 'shop:order_edit' order.pk %}"
+          data-order-id="{{ order.pk }}"
+          data-client-name="{{ order.client.name }}"
+          data-client-id="{{ order.client_id }}"
+          data-service-id="{{ order.service_id|default:'' }}"
+          data-executor-id="{{ order.executor_id|default:'' }}"
+          data-scheduled="{{ order.scheduled_at|date:'Y-m-d\TH:i' }}"
+          data-total="{{ order.total_amount|unlocalize }}"
+          data-details="{{ order.work_details }}">
+    {% svg_icon "edit" 15 %}
+  </button>
+</div>

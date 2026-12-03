@@ -55,6 +55,7 @@
       {% include "partials/form_field.html" with field=form.phone %}
       {% include "partials/form_field.html" with field=form.telegram %}
       {% include "partials/form_field.html" with field=form.address %}
+      {% include "partials/form_field.html" with field=form.review_url %}
       {% include "partials/form_field.html" with field=form.work_days %}
       {% include "partials/form_field.html" with field=form.work_hours %}
       {% include "partials/form_field.html" with field=form.work_start_time %}
@@ -124,8 +125,8 @@
     <div>
       <h2 id="funnel-title">Этапы воронки</h2>
       <p class="card-hint">
-        Колонки рабочего стола. Порядок — число: меньшее значение левее.
-        Этап «финальный» означает успешное завершение и включает правило долгов.
+        Исторические этапы воронки. Новые заказы ведут фиксированные статусы:
+        «Новая заявка» → «Подтверждено» → «В работе» → «К оплате» → «Выполнено».
       </p>
     </div>
     <div class="funnel-templates">

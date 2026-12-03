@@ -910,7 +910,8 @@ textarea.form-control {
   background: #fff;
 }
 
-.assist-card--debt {
+.assist-card--debt,
+.assist-card--payment {
   border-top-color: var(--danger);
 }
 
@@ -943,7 +944,8 @@ textarea.form-control {
   color: var(--ink-soft);
 }
 
-.assist-card--debt .assist-card__icon {
+.assist-card--debt .assist-card__icon,
+.assist-card--payment .assist-card__icon {
   background: var(--danger-soft);
   color: var(--danger);
 }
@@ -1174,6 +1176,7 @@ textarea.form-control {
 .stage-dot--primary { background: var(--brand); }
 .stage-dot--warning { background: #F59E0B; }
 .stage-dot--info { background: #0EA5E9; }
+.stage-dot--danger { background: var(--danger); }
 .stage-dot--success { background: var(--success); }
 .stage-dot--secondary { background: #94A3B8; }
 
@@ -1291,6 +1294,114 @@ textarea.form-control {
 .order-card--express {
   border-color: #F59E0B;
   box-shadow: inset 3px 0 0 #F59E0B;
+}
+
+.order-card__amount {
+  margin: 0 0 7px;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.order-card__executor {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 7px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.order-card__executor .mb-icon {
+  color: var(--ink-soft);
+}
+
+.executor-form {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 0 8px;
+}
+
+.executor-form .form-select {
+  padding-top: 4px;
+  padding-bottom: 4px;
+  font-size: 11.5px;
+}
+
+.executor-form .btn {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  font-size: 11px;
+}
+
+.order-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.order-actions form {
+  margin: 0;
+}
+
+.order-actions .btn {
+  flex: 0 0 auto;
+}
+
+.order-paid {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: var(--success-soft);
+  color: var(--success);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.pay-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 11px 13px;
+  border-radius: var(--radius-sm);
+  background: var(--brand-soft);
+  color: var(--brand-dark);
+  font-size: 13px;
+}
+
+.pay-total strong {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mixed-payment-fields {
+  display: none;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
+
+.mixed-payment-fields.is-visible {
+  display: block;
+  animation: mixed-payment-in 0.22s ease;
+}
+
+@keyframes mixed-payment-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .order-card__date {
@@ -2485,7 +2596,7 @@ textarea.form-control {
 
 .pay-split {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 10px;
   padding: 4px 20px 18px;
 }

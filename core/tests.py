@@ -321,10 +321,11 @@ class ClientTests(TestCase):
             client=self.client_obj,
             service=self.service,
             service_name=self.service.name,
-            stage=self.stages[-1],
+            status=Order.STATUS_DONE,
             scheduled_at=local_at(-10),
             total_amount=Decimal("2000.00"),
-            paid_amount=Decimal("1500.00"),
+            paid_amount=Decimal("2000.00"),
+            is_paid=True,
             payment_method=Order.PAYMENT_CASH,
             work_details="Заменено масло и фильтры",
         )
@@ -333,10 +334,10 @@ class ClientTests(TestCase):
             client=self.client_obj,
             service=self.service,
             service_name=self.service.name,
-            stage=self.stages[0],
+            status=Order.STATUS_TO_PAY,
             scheduled_at=local_at(1),
             total_amount=Decimal("3000.00"),
-            paid_amount=Decimal("500.00"),
+            paid_amount=Decimal("0.00"),
             work_details="Диагностика подвески",
         )
 
@@ -348,7 +349,9 @@ class ClientTests(TestCase):
         self.assertContains(response, "Заменено масло и фильтры")
         self.assertContains(response, "Диагностика подвески")
         self.assertEqual(response.context["total_paid"], Decimal("2000.00"))
-        self.assertEqual(response.context["debt"], Decimal("3000.00"))
+        self.assertEqual(response.context["to_pay_total"], Decimal("3000.00"))
+        self.assertEqual(response.context["to_pay_count"], 1)
+        self.assertEqual(response.context["completed_count"], 1)
         self.assertEqual(len(response.context["orders"]), 2)
 
     def test_other_users_client_is_hidden(self):
@@ -508,6 +511,17 @@ class SettingsTests(TestCase):
         self.assertEqual(self.profile.lunch_end_time, time(14, 0))
         self.assertEqual(self.profile.max_express_slots, 4)
         self.assertEqual(self.profile.work_hours, "09:00 - 18:00")
+
+    def test_review_url_is_saved(self):
+        response = self.client.post(
+            reverse("settings"),
+            self.profile_payload(review_url="https://2gis.ru/company/demo"),
+        )
+        self.assertRedirects(response, reverse("settings"))
+        self.profile.refresh_from_db()
+        self.assertEqual(
+            self.profile.review_url, "https://2gis.ru/company/demo"
+        )
 
     def test_company_can_be_hidden_from_showcase(self):
         self.client.post(
@@ -795,9 +809,12 @@ class PublicPageTests(TestCase):
         order = Order.objects.get(owner=self.user, client=client)
         self.assertEqual(order.service, self.active_service)
         self.assertEqual(order.service_name, "Мастер-класс по гончарному кругу")
-        self.assertEqual(order.stage, self.stages[0])
+        self.assertEqual(order.status, Order.STATUS_NEW)
+        self.assertIsNone(order.stage)
+        self.assertIsNone(order.executor)
         self.assertEqual(order.total_amount, Decimal("3500.00"))
         self.assertEqual(order.paid_amount, Decimal("0.00"))
+        self.assertFalse(order.is_paid)
         self.assertEqual(order.payment_method, Order.PAYMENT_NONE)
         self.assertEqual(order.duration_minutes, 120)
         self.assertFalse(order.is_overbook)

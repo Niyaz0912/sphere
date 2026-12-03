@@ -10,6 +10,11 @@ urlpatterns = [
     path("orders/<int:pk>/edit/", views.order_edit, name="order_edit"),
     path("orders/<int:pk>/pay/", views.order_pay, name="order_pay"),
     path("orders/<int:pk>/advance/", views.order_advance, name="order_advance"),
+    path(
+        "orders/<int:pk>/executor/",
+        views.order_executor,
+        name="order_executor",
+    ),
     path("services/", views.service_list, name="services"),
     path("services/save/", views.service_save, name="service_save"),
     path("services/<int:pk>/delete/", views.service_delete, name="service_delete"),

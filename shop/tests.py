@@ -145,9 +145,11 @@ class ShopBase(TestCase):
             "service": self.service,
             "service_name": self.service.name,
             "stage": self.stages[0],
+            "status": Order.STATUS_NEW,
             "scheduled_at": local_at(0),
             "total_amount": Decimal("2000.00"),
             "paid_amount": Decimal("0.00"),
+            "is_paid": False,
             "payment_method": Order.PAYMENT_NONE,
             "work_details": "",
         }
@@ -290,26 +292,28 @@ class PromoOfferModelTests(TestCase):
 
 
 class OrderModelTests(ShopBase):
-    def test_snapshot_debt_and_next_stage(self):
-        order = self.make_order(
-            service_name="",
-            total_amount=Decimal("3000.00"),
-            paid_amount=Decimal("1000.00"),
-        )
+    def test_snapshot_and_status_flow(self):
+        order = self.make_order(service_name="")
         order.refresh_from_db()
         self.assertEqual(order.service_name, "Компьютерная диагностика")
-        self.assertEqual(order.debt_amount, Decimal("2000.00"))
+        self.assertEqual(order.status, Order.STATUS_NEW)
         self.assertFalse(order.is_paid)
-        self.assertEqual(order.next_stage(), self.stages[1])
+        self.assertEqual(order.next_status, Order.STATUS_CONFIRMED)
+        self.assertEqual(order.next_status_action, "Подтвердить")
+        self.assertEqual(order.duration_minutes, 90)
 
-    def test_final_stage_has_no_next(self):
-        order = self.make_order(stage=self.stages[-1])
-        self.assertIsNone(order.next_stage())
+    def test_status_flow_stops_at_payment_and_done(self):
+        order = self.make_order(status=Order.STATUS_TO_PAY)
+        self.assertIsNone(order.next_status)
+        order.status = Order.STATUS_DONE
+        self.assertIsNone(order.next_status)
+        self.assertTrue(order.is_done)
 
     def test_cost_and_profit(self):
         order = self.make_order(
             total_amount=Decimal("2000.00"),
             paid_amount=Decimal("2000.00"),
+            is_paid=True,
         )
         self.assertEqual(order.cost_amount, Decimal("500.00"))
         self.assertEqual(order.profit_amount, Decimal("1500.00"))
@@ -317,6 +321,21 @@ class OrderModelTests(ShopBase):
     def test_order_without_service_has_zero_cost(self):
         order = self.make_order(service=None, service_name="Ручная работа")
         self.assertEqual(order.cost_amount, Decimal("0.00"))
+
+    def test_review_message_contains_review_url(self):
+        profile = MasterProfile.for_user(self.user)
+        profile.review_url = "https://2gis.ru/company/demo"
+        profile.save()
+        order = self.make_order(status=Order.STATUS_DONE, is_paid=True)
+        message = order.review_message
+        self.assertIn("Иван Петров", message)
+        self.assertIn("Компьютерная диагностика", message)
+        self.assertIn("https://2gis.ru/company/demo", message)
+
+    def test_review_message_without_url(self):
+        order = self.make_order(status=Order.STATUS_DONE, is_paid=True)
+        self.assertNotIn("http", order.review_message)
+        self.assertIn("благодарны за отзыв", order.review_message)
 
 
 class DashboardTests(ShopBase):
@@ -343,7 +362,11 @@ class DashboardTests(ShopBase):
 
         response = self.client.get(reverse("shop:dashboard"))
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.context["columns"]), len(self.stages))
+        self.assertEqual(len(response.context["columns"]), 5)
+        self.assertEqual(
+            [column["status"] for column in response.context["columns"]],
+            ["new", "confirmed", "in_progress", "to_pay", "done"],
+        )
         self.assertEqual(response.context["view_mode"], "kanban")
         self.assertContains(response, "Иван Петров")
         self.assertNotContains(response, "Чужой Клиент")
@@ -353,17 +376,22 @@ class DashboardTests(ShopBase):
         today = self.make_order(scheduled_at=local_at(0, 10))
         tomorrow = self.make_order(scheduled_at=local_at(1, 10))
         old = self.make_order(scheduled_at=local_at(-5, 10))
+        to_pay = self.make_order(
+            scheduled_at=local_at(0, 11), status=Order.STATUS_TO_PAY
+        )
         done = self.make_order(
             scheduled_at=local_at(0, 9),
-            stage=self.stages[-1],
+            status=Order.STATUS_DONE,
             paid_amount=Decimal("2000.00"),
+            is_paid=True,
         )
 
         url = reverse("shop:dashboard")
         cases = {
-            "today": {today.pk, done.pk},
+            "today": {today.pk, to_pay.pk, done.pk},
             "tomorrow": {tomorrow.pk},
-            "active": {today.pk, tomorrow.pk, old.pk},
+            "active": {today.pk, tomorrow.pk, old.pk, to_pay.pk},
+            "to_pay": {to_pay.pk},
             "done": {done.pk},
         }
         for filter_key, expected in cases.items():
@@ -383,25 +411,98 @@ class DashboardTests(ShopBase):
     def test_stats(self):
         self.make_order(
             scheduled_at=local_at(0, 10),
+            status=Order.STATUS_IN_PROGRESS,
             total_amount=Decimal("3000.00"),
-            paid_amount=Decimal("1000.00"),
         )
         self.make_order(
             scheduled_at=local_at(3, 10),
+            status=Order.STATUS_TO_PAY,
             total_amount=Decimal("5000.00"),
-            paid_amount=Decimal("0.00"),
+        )
+        self.make_order(
+            scheduled_at=local_at(0, 9),
+            status=Order.STATUS_DONE,
+            total_amount=Decimal("2000.00"),
+            paid_amount=Decimal("2000.00"),
+            is_paid=True,
         )
         response = self.client.get(reverse("shop:dashboard"))
         stats = response.context["stats"]
         self.assertEqual(stats["active"], 2)
-        self.assertEqual(stats["debt"], Decimal("7000.00"))
-        self.assertEqual(stats["today"], 1)
+        self.assertEqual(stats["today"], 2)
+        self.assertEqual(stats["to_pay_count"], 1)
+        self.assertEqual(stats["to_pay_total"], Decimal("5000.00"))
+        self.assertEqual(stats["paid_month"], Decimal("2000.00"))
 
     def test_overbook_order_has_express_badge(self):
         self.make_order(is_overbook=True)
         response = self.client.get(reverse("shop:dashboard"))
         self.assertContains(response, "Экспресс")
         self.assertContains(response, "order-card__express")
+
+    def test_cards_have_new_status_actions_without_debt_block(self):
+        self.make_order(status=Order.STATUS_NEW)
+        self.make_order(status=Order.STATUS_CONFIRMED)
+        self.make_order(status=Order.STATUS_IN_PROGRESS)
+        self.make_order(
+            status=Order.STATUS_TO_PAY, total_amount=Decimal("3000.00")
+        )
+        self.make_order(
+            status=Order.STATUS_DONE,
+            total_amount=Decimal("2000.00"),
+            paid_amount=Decimal("2000.00"),
+            is_paid=True,
+        )
+        response = self.client.get(reverse("shop:dashboard"))
+        self.assertContains(response, "Связаться")
+        self.assertContains(response, "Подтвердить")
+        self.assertContains(response, "В работу")
+        self.assertContains(response, "Завершить работу")
+        self.assertContains(response, "Принять оплату: 3 000 ₽")
+        self.assertContains(response, "Запросить отзыв")
+        self.assertContains(response, "Оплачено · 2 000 ₽")
+        self.assertNotContains(response, "Долг")
+
+    def test_dashboard_shows_executor_name(self):
+        executor = User.objects.create_user(
+            "assigned-master", password="StrongPass123"
+        )
+        profile = MasterProfile.for_user(executor)
+        profile.business_name = "Мастер Анна"
+        profile.save()
+        self.make_order(
+            status=Order.STATUS_IN_PROGRESS,
+            executor=executor,
+        )
+        response = self.client.get(reverse("shop:dashboard"))
+        self.assertContains(response, "Мастер Анна")
+
+    def test_single_master_hides_executor_select(self):
+        self.make_order(status=Order.STATUS_CONFIRMED)
+        response = self.client.get(reverse("shop:dashboard"))
+        self.assertNotContains(response, "executor-form")
+        self.assertNotContains(response, 'name="executor"')
+        self.assertNotContains(response, "id_executor")
+        self.assertNotContains(response, "Мастер-исполнитель")
+
+    def test_pay_button_carries_total_amount(self):
+        order = self.make_order(
+            status=Order.STATUS_TO_PAY,
+            total_amount=Decimal("3000.00"),
+        )
+        response = self.client.get(reverse("shop:dashboard"))
+        self.assertContains(response, f'data-amount="{order.total_amount}"')
+        self.assertContains(response, 'id="pay-amount-value"')
+        self.assertContains(response, "Принять оплату: 3 000 ₽")
+
+    def test_multiple_masters_show_executor_select(self):
+        User.objects.create_user("second-master", password="StrongPass123")
+        self.make_order(status=Order.STATUS_CONFIRMED)
+        response = self.client.get(reverse("shop:dashboard"))
+        self.assertContains(response, "executor-form")
+        self.assertContains(response, 'name="executor"')
+        self.assertContains(response, "id_executor")
+        self.assertContains(response, "Мастер-исполнитель")
 
 
 class DashboardOnboardingTests(ShopBase):
@@ -448,15 +549,14 @@ class AssistantTests(ShopBase):
     def test_no_suggestions_for_empty_account(self):
         self.assertEqual(build_suggestions(self.user), [])
 
-    def test_debt_on_final_stage(self):
+    def test_payment_stage_suggestion(self):
         self.make_order(
-            stage=self.stages[-1],
+            status=Order.STATUS_TO_PAY,
             total_amount=Decimal("1000.00"),
-            paid_amount=Decimal("400.00"),
         )
         suggestions = build_suggestions(self.user)
-        self.assertEqual([item["kind"] for item in suggestions], ["debt"])
-        self.assertIn("600 ₽", suggestions[0]["text"])
+        self.assertEqual([item["kind"] for item in suggestions], ["payment"])
+        self.assertIn("1 000 ₽", suggestions[0]["text"])
 
     def test_stale_order(self):
         order = self.make_order(stage=self.stages[0])
@@ -474,9 +574,10 @@ class AssistantTests(ShopBase):
         self.make_order(
             client=sleeping,
             scheduled_at=local_at(-100),
-            stage=self.stages[-1],
+            status=Order.STATUS_DONE,
             total_amount=Decimal("2000.00"),
             paid_amount=Decimal("2000.00"),
+            is_paid=True,
             payment_method=Order.PAYMENT_CASH,
         )
         profile = MasterProfile.objects.get(user=self.user)
@@ -493,9 +594,8 @@ class AssistantTests(ShopBase):
 
     def test_all_three_suggestions_and_limit(self):
         self.make_order(
-            stage=self.stages[-1],
+            status=Order.STATUS_TO_PAY,
             total_amount=Decimal("1000.00"),
-            paid_amount=Decimal("400.00"),
         )
         stale = self.make_order(stage=self.stages[0])
         Order.objects.filter(pk=stale.pk).update(
@@ -504,7 +604,12 @@ class AssistantTests(ShopBase):
         sleeping = Client.objects.create(
             owner=self.user, name="Спящий", phone="+7 900 222-33-44"
         )
-        old = self.make_order(client=sleeping, scheduled_at=local_at(-120))
+        old = self.make_order(
+            client=sleeping,
+            scheduled_at=local_at(-120),
+            status=Order.STATUS_DONE,
+            is_paid=True,
+        )
         Order.objects.filter(pk=old.pk).update(
             updated_at=timezone.now() - timedelta(days=120)
         )
@@ -512,7 +617,7 @@ class AssistantTests(ShopBase):
         suggestions = build_suggestions(self.user)
         self.assertEqual(
             [item["kind"] for item in suggestions],
-            ["debt", "stale", "sleeping"],
+            ["payment", "stale", "sleeping"],
         )
         self.assertLessEqual(len(suggestions), 3)
 
@@ -534,11 +639,8 @@ class OrderCreateTests(ShopBase):
             {
                 "client": self.client_obj.pk,
                 "service": self.service.pk,
-                "stage": self.stages[0].pk,
                 "scheduled_at": local_at(1, 15).strftime("%Y-%m-%dT%H:%M"),
                 "total_amount": "2500.00",
-                "paid_amount": "500.00",
-                "payment_method": "card",
                 "work_details": "Проверить подвеску",
             },
         )
@@ -546,27 +648,47 @@ class OrderCreateTests(ShopBase):
         order = Order.objects.get(owner=self.user)
         self.assertEqual(order.client, self.client_obj)
         self.assertEqual(order.service_name, "Компьютерная диагностика")
-        self.assertEqual(order.stage, self.stages[0])
+        self.assertEqual(order.status, Order.STATUS_NEW)
+        self.assertIsNone(order.executor)
         self.assertEqual(order.total_amount, Decimal("2500.00"))
-        self.assertEqual(order.paid_amount, Decimal("500.00"))
-        self.assertEqual(order.payment_method, Order.PAYMENT_CARD)
+        self.assertEqual(order.paid_amount, Decimal("0.00"))
+        self.assertFalse(order.is_paid)
+        self.assertEqual(order.duration_minutes, 90)
+        self.assertIsNone(order.stage)
 
-    def test_paid_more_than_total_is_rejected(self):
+    def test_create_order_with_two_executors(self):
+        second = User.objects.create_user(
+            "second-master", password="StrongPass123"
+        )
         response = self.client.post(
             reverse("shop:order_create"),
             {
                 "client": self.client_obj.pk,
-                "stage": self.stages[0].pk,
-                "scheduled_at": local_at(1).strftime("%Y-%m-%dT%H:%M"),
-                "total_amount": "1000.00",
-                "paid_amount": "2000.00",
-                "payment_method": "cash",
+                "service": self.service.pk,
+                "executor": second.pk,
+                "scheduled_at": local_at(1, 15).strftime("%Y-%m-%dT%H:%M"),
+                "total_amount": "2500.00",
                 "work_details": "",
             },
         )
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("paid_amount", response.context["form"].errors)
-        self.assertFalse(Order.objects.filter(owner=self.user).exists())
+        self.assertRedirects(response, reverse("shop:dashboard"))
+        order = Order.objects.get(owner=self.user)
+        self.assertEqual(order.executor, second)
+
+    def test_total_amount_defaults_to_service_price(self):
+        response = self.client.post(
+            reverse("shop:order_create"),
+            {
+                "client": self.client_obj.pk,
+                "service": self.service.pk,
+                "scheduled_at": local_at(1, 15).strftime("%Y-%m-%dT%H:%M"),
+                "work_details": "",
+            },
+        )
+        self.assertRedirects(response, reverse("shop:dashboard"))
+        order = Order.objects.get(owner=self.user)
+        self.assertEqual(order.total_amount, self.service.price)
+        self.assertIsNone(order.executor)
 
     def test_foreign_client_is_rejected(self):
         other = User.objects.create_user("other", password="StrongPass123")
@@ -577,11 +699,8 @@ class OrderCreateTests(ShopBase):
             reverse("shop:order_create"),
             {
                 "client": foreign_client.pk,
-                "stage": self.stages[0].pk,
                 "scheduled_at": local_at(1).strftime("%Y-%m-%dT%H:%M"),
                 "total_amount": "1000.00",
-                "paid_amount": "0.00",
-                "payment_method": "none",
                 "work_details": "",
             },
         )
@@ -593,20 +712,14 @@ class OrderCreateTests(ShopBase):
 class OrderEditPayAdvanceTests(ShopBase):
     def setUp(self):
         super().setUp()
-        self.order = self.make_order(
-            total_amount=Decimal("2000.00"),
-            paid_amount=Decimal("0.00"),
-        )
+        self.order = self.make_order(total_amount=Decimal("2000.00"))
 
     def edit_payload(self, **overrides):
         data = {
             "client": self.client_obj.pk,
             "service": self.service.pk,
-            "stage": self.stages[1].pk,
             "scheduled_at": local_at(2, 16).strftime("%Y-%m-%dT%H:%M"),
             "total_amount": "2500.00",
-            "paid_amount": "500.00",
-            "payment_method": "card",
             "work_details": "Новые работы и материалы",
         }
         data.update(overrides)
@@ -620,24 +733,49 @@ class OrderEditPayAdvanceTests(ShopBase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["ok"])
         self.order.refresh_from_db()
-        self.assertEqual(self.order.stage, self.stages[1])
+        self.assertIsNone(self.order.executor)
+        self.assertEqual(self.order.status, Order.STATUS_NEW)
         self.assertEqual(self.order.total_amount, Decimal("2500.00"))
-        self.assertEqual(self.order.paid_amount, Decimal("500.00"))
-        self.assertEqual(self.order.payment_method, Order.PAYMENT_CARD)
         self.assertEqual(self.order.work_details, "Новые работы и материалы")
+
+    def test_order_edit_preserves_auto_executor_for_single_master(self):
+        Order.objects.filter(pk=self.order.pk).update(
+            status=Order.STATUS_CONFIRMED, executor=self.user
+        )
+        response = self.client.post(
+            reverse("shop:order_edit", kwargs={"pk": self.order.pk}),
+            self.edit_payload(),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.executor, self.user)
+
+    def test_order_edit_assigns_executor_with_multiple_masters(self):
+        second = User.objects.create_user(
+            "second-master", password="StrongPass123"
+        )
+        response = self.client.post(
+            reverse("shop:order_edit", kwargs={"pk": self.order.pk}),
+            self.edit_payload(executor=second.pk),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.executor, second)
 
     def test_order_edit_changes_service_snapshot(self):
         second = Service.objects.create(
             owner=self.user, name="Шиномонтаж", price=Decimal("4000.00")
         )
+        payload = self.edit_payload(service=second.pk)
+        payload.pop("total_amount")
         response = self.client.post(
-            reverse("shop:order_edit", kwargs={"pk": self.order.pk}),
-            self.edit_payload(service=second.pk),
+            reverse("shop:order_edit", kwargs={"pk": self.order.pk}), payload
         )
         self.assertEqual(response.status_code, 200)
         self.order.refresh_from_db()
         self.assertEqual(self.order.service, second)
         self.assertEqual(self.order.service_name, "Шиномонтаж")
+        self.assertEqual(self.order.total_amount, second.price)
 
     def test_order_edit_can_clear_service(self):
         response = self.client.post(
@@ -649,15 +787,15 @@ class OrderEditPayAdvanceTests(ShopBase):
         self.assertIsNone(self.order.service)
         self.assertEqual(self.order.service_name, "")
 
-    def test_order_edit_rejects_overpayment(self):
+    def test_order_edit_missing_total_uses_service_price(self):
+        payload = self.edit_payload()
+        payload.pop("total_amount")
         response = self.client.post(
-            reverse("shop:order_edit", kwargs={"pk": self.order.pk}),
-            self.edit_payload(paid_amount="5000.00"),
+            reverse("shop:order_edit", kwargs={"pk": self.order.pk}), payload
         )
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("paid_amount", response.json()["errors"])
+        self.assertEqual(response.status_code, 200)
         self.order.refresh_from_db()
-        self.assertEqual(self.order.paid_amount, Decimal("0.00"))
+        self.assertEqual(self.order.total_amount, self.service.price)
 
     def test_order_edit_foreign_order_is_404(self):
         other = User.objects.create_user("other", password="StrongPass123")
@@ -667,7 +805,6 @@ class OrderEditPayAdvanceTests(ShopBase):
         foreign = Order.objects.create(
             owner=other,
             client=other_client,
-            stage=PipelineStage.objects.filter(owner=other).first(),
             scheduled_at=local_at(0),
             total_amount=Decimal("1000.00"),
         )
@@ -677,100 +814,192 @@ class OrderEditPayAdvanceTests(ShopBase):
         )
         self.assertEqual(response.status_code, 404)
 
-    def test_pay_accepts_cash(self):
-        response = self.client.post(
-            reverse("shop:order_pay", kwargs={"pk": self.order.pk}),
-            {"amount": "500.00", "payment_method": "cash"},
+    def advance(self, order=None):
+        return self.client.post(
+            reverse("shop:order_advance", kwargs={"pk": (order or self.order).pk}),
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
-        self.assertEqual(response.status_code, 200)
-        payload = response.json()
-        self.assertTrue(payload["ok"])
-        self.assertEqual(payload["debt_amount"], "1500.00")
-        self.order.refresh_from_db()
-        self.assertEqual(self.order.paid_amount, Decimal("500.00"))
-        self.assertEqual(self.order.payment_method, Order.PAYMENT_CASH)
 
-    def test_pay_accepts_card_and_closes_debt(self):
-        self.client.post(
-            reverse("shop:order_pay", kwargs={"pk": self.order.pk}),
-            {"amount": "2000.00", "payment_method": "card"},
+    def pay(self, order=None, method="cash"):
+        return self.client.post(
+            reverse("shop:order_pay", kwargs={"pk": (order or self.order).pk}),
+            {"payment_method": method},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
+
+    def pay_mixed(self, cash, card, order=None):
+        return self.client.post(
+            reverse("shop:order_pay", kwargs={"pk": (order or self.order).pk}),
+            {
+                "payment_method": Order.PAYMENT_MIXED,
+                "cash_amount": str(cash),
+                "card_amount": str(card),
+            },
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+
+    def test_advance_moves_new_to_confirmed(self):
+        response = self.advance()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], Order.STATUS_CONFIRMED)
+        self.assertEqual(response.json()["status_label"], "Подтверждено")
         self.order.refresh_from_db()
-        self.assertEqual(self.order.paid_amount, Decimal("2000.00"))
-        self.assertEqual(self.order.debt_amount, Decimal("0.00"))
+        self.assertEqual(self.order.status, Order.STATUS_CONFIRMED)
+        self.assertEqual(self.order.executor, self.user)
+
+    def test_advance_to_in_progress_assigns_single_master(self):
+        Order.objects.filter(pk=self.order.pk).update(
+            status=Order.STATUS_CONFIRMED
+        )
+        response = self.advance()
+        self.assertEqual(response.status_code, 200)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, Order.STATUS_IN_PROGRESS)
+        self.assertEqual(self.order.executor, self.user)
+
+    def test_advance_does_not_auto_assign_with_multiple_masters(self):
+        User.objects.create_user("second-master", password="StrongPass123")
+        response = self.advance()
+        self.assertEqual(response.status_code, 200)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, Order.STATUS_CONFIRMED)
+        self.assertIsNone(self.order.executor)
+
+    def test_full_status_flow_and_full_payment(self):
+        for expected in (
+            Order.STATUS_CONFIRMED,
+            Order.STATUS_IN_PROGRESS,
+            Order.STATUS_TO_PAY,
+        ):
+            response = self.advance()
+            self.assertEqual(response.status_code, 200)
+            self.order.refresh_from_db()
+            self.assertEqual(self.order.status, expected)
+            self.assertEqual(self.order.executor, self.user)
+
+        # На этапе «К оплате» обычный перевод запрещён.
+        response = self.advance()
+        self.assertEqual(response.status_code, 400)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, Order.STATUS_TO_PAY)
+        self.assertFalse(self.order.is_paid)
+
+        response = self.pay(method="card")
+        self.assertEqual(response.status_code, 200)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, Order.STATUS_DONE)
+        self.assertTrue(self.order.is_paid)
+        self.assertEqual(self.order.paid_amount, self.order.total_amount)
         self.assertEqual(self.order.payment_method, Order.PAYMENT_CARD)
 
-    def test_pay_more_than_debt_is_rejected(self):
-        response = self.client.post(
-            reverse("shop:order_pay", kwargs={"pk": self.order.pk}),
-            {"amount": "2500.00", "payment_method": "cash"},
-        )
+    def test_pay_requires_to_pay_stage(self):
+        response = self.pay()
         self.assertEqual(response.status_code, 400)
-        self.assertIn("amount", response.json()["errors"])
         self.order.refresh_from_db()
-        self.assertEqual(self.order.paid_amount, Decimal("0.00"))
+        self.assertEqual(self.order.status, Order.STATUS_NEW)
+        self.assertFalse(self.order.is_paid)
 
-    def test_pay_already_paid_order_is_rejected(self):
+    def test_pay_accepts_cash_card_and_transfer(self):
+        for method in (
+            Order.PAYMENT_CASH,
+            Order.PAYMENT_CARD,
+            Order.PAYMENT_TRANSFER,
+        ):
+            Order.objects.filter(pk=self.order.pk).update(
+                status=Order.STATUS_TO_PAY,
+                is_paid=False,
+                paid_amount=Decimal("0.00"),
+            )
+            self.order.refresh_from_db()
+            response = self.pay(method=method)
+            self.assertEqual(response.status_code, 200)
+            self.order.refresh_from_db()
+            self.assertEqual(self.order.status, Order.STATUS_DONE)
+            self.assertTrue(self.order.is_paid)
+            self.assertEqual(self.order.payment_method, method)
+            if method == Order.PAYMENT_CASH:
+                self.assertEqual(self.order.cash_amount, self.order.total_amount)
+                self.assertEqual(self.order.card_amount, Decimal("0.00"))
+            elif method == Order.PAYMENT_CARD:
+                self.assertEqual(self.order.cash_amount, Decimal("0.00"))
+                self.assertEqual(self.order.card_amount, self.order.total_amount)
+            else:
+                self.assertEqual(self.order.cash_amount, Decimal("0.00"))
+                self.assertEqual(self.order.card_amount, Decimal("0.00"))
+
+    def _mark_to_pay(self):
         Order.objects.filter(pk=self.order.pk).update(
-            paid_amount=Decimal("2000.00")
+            status=Order.STATUS_TO_PAY,
+            is_paid=False,
+            paid_amount=Decimal("0.00"),
+            cash_amount=Decimal("0.00"),
+            card_amount=Decimal("0.00"),
         )
-        response = self.client.post(
-            reverse("shop:order_pay", kwargs={"pk": self.order.pk}),
-            {"amount": "100.00", "payment_method": "cash"},
+        self.order.refresh_from_db()
+
+    def test_pay_mixed_splits_amounts(self):
+        self._mark_to_pay()
+        response = self.pay_mixed("500.00", "1500.00")
+        self.assertEqual(response.status_code, 200)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, Order.STATUS_DONE)
+        self.assertTrue(self.order.is_paid)
+        self.assertEqual(self.order.payment_method, Order.PAYMENT_MIXED)
+        self.assertEqual(self.order.cash_amount, Decimal("500.00"))
+        self.assertEqual(self.order.card_amount, Decimal("1500.00"))
+        self.assertEqual(self.order.paid_amount, self.order.total_amount)
+
+    def test_pay_mixed_requires_exact_total(self):
+        self._mark_to_pay()
+        response = self.pay_mixed("500.00", "1000.00")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("cash_amount", response.json()["errors"])
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, Order.STATUS_TO_PAY)
+        self.assertFalse(self.order.is_paid)
+
+    def test_pay_mixed_rejects_negative_amounts(self):
+        self._mark_to_pay()
+        response = self.pay_mixed("-100.00", "2100.00")
+        self.assertEqual(response.status_code, 400)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, Order.STATUS_TO_PAY)
+        self.assertFalse(self.order.is_paid)
+
+    def test_pay_already_done_is_rejected(self):
+        Order.objects.filter(pk=self.order.pk).update(
+            status=Order.STATUS_DONE,
+            is_paid=True,
+            paid_amount=self.order.total_amount,
         )
+        response = self.pay()
         self.assertEqual(response.status_code, 400)
 
-    def test_pay_invalid_amount_is_rejected(self):
-        response = self.client.post(
-            reverse("shop:order_pay", kwargs={"pk": self.order.pk}),
-            {"amount": "abc", "payment_method": "cash"},
+    def test_pay_invalid_method_is_rejected(self):
+        Order.objects.filter(pk=self.order.pk).update(
+            status=Order.STATUS_TO_PAY,
+            is_paid=False,
+            paid_amount=Decimal("0.00"),
         )
+        response = self.pay(method="bitcoin")
         self.assertEqual(response.status_code, 400)
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.status, Order.STATUS_TO_PAY)
+        self.assertFalse(self.order.is_paid)
 
     def test_pay_foreign_order_is_404(self):
         other = User.objects.create_user("other", password="StrongPass123")
         other_client = Client.objects.create(
-            owner=other, name="Чужой", phone="+7 900 888-99-00"
+            owner=other, name="Чужой", phone="+7 900 777-66-55"
         )
         foreign = Order.objects.create(
             owner=other,
             client=other_client,
-            stage=PipelineStage.objects.filter(owner=other).first(),
             scheduled_at=local_at(0),
             total_amount=Decimal("1000.00"),
         )
-        response = self.client.post(
-            reverse("shop:order_pay", kwargs={"pk": foreign.pk}),
-            {"amount": "100.00", "payment_method": "cash"},
-        )
+        response = self.pay(foreign)
         self.assertEqual(response.status_code, 404)
-
-    def test_advance_moves_to_next_stage(self):
-        response = self.client.post(
-            reverse("shop:order_advance", kwargs={"pk": self.order.pk}),
-            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["stage"], self.stages[1].name)
-        self.order.refresh_from_db()
-        self.assertEqual(self.order.stage, self.stages[1])
-
-    def test_advance_on_final_stage_is_rejected(self):
-        order = self.make_order(stage=self.stages[-1])
-        response = self.client.post(
-            reverse("shop:order_advance", kwargs={"pk": order.pk}),
-            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
-        )
-        self.assertEqual(response.status_code, 400)
-        self.assertFalse(response.json()["ok"])
-
-    def test_advance_without_ajax_redirects(self):
-        response = self.client.post(
-            reverse("shop:order_advance", kwargs={"pk": self.order.pk})
-        )
-        self.assertEqual(response.status_code, 302)
-        self.order.refresh_from_db()
-        self.assertEqual(self.order.stage, self.stages[1])
 
     def test_advance_foreign_order_is_404(self):
         other = User.objects.create_user("other", password="StrongPass123")
@@ -780,14 +1009,52 @@ class OrderEditPayAdvanceTests(ShopBase):
         foreign = Order.objects.create(
             owner=other,
             client=other_client,
-            stage=PipelineStage.objects.filter(owner=other).first(),
+            scheduled_at=local_at(0),
+            total_amount=Decimal("1000.00"),
+        )
+        response = self.advance(foreign)
+        self.assertEqual(response.status_code, 404)
+
+    def test_executor_can_be_assigned_and_cleared(self):
+        other = User.objects.create_user("executor", password="StrongPass123")
+        response = self.client.post(
+            reverse("shop:order_executor", kwargs={"pk": self.order.pk}),
+            {"executor": other.pk},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["ok"])
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.executor, other)
+        self.assertEqual(self.order.executor_name, other.username)
+
+        response = self.client.post(
+            reverse("shop:order_executor", kwargs={"pk": self.order.pk}),
+            {"executor": ""},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.order.refresh_from_db()
+        self.assertIsNone(self.order.executor)
+
+    def test_executor_assignment_foreign_order_is_404(self):
+        other = User.objects.create_user("other", password="StrongPass123")
+        other_client = Client.objects.create(
+            owner=other, name="Чужой", phone="+7 900 777-66-55"
+        )
+        foreign = Order.objects.create(
+            owner=other,
+            client=other_client,
             scheduled_at=local_at(0),
             total_amount=Decimal("1000.00"),
         )
         response = self.client.post(
-            reverse("shop:order_advance", kwargs={"pk": foreign.pk})
+            reverse("shop:order_executor", kwargs={"pk": foreign.pk}),
+            {"executor": self.user.pk},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(response.status_code, 404)
+
 
 
 class ServiceViewTests(ShopBase):
@@ -1903,21 +2170,22 @@ class ConcurrentBookingTests(TransactionTestCase):
 class AnalyticsTests(ShopBase):
     def test_today_finance_and_top_services(self):
         self.make_order(
-            stage=self.stages[-1],
+            status=Order.STATUS_DONE,
+            executor=self.user,
             scheduled_at=local_at(0, 10),
             total_amount=Decimal("2000.00"),
             paid_amount=Decimal("2000.00"),
+            is_paid=True,
             payment_method=Order.PAYMENT_CASH,
         )
         self.make_order(
-            stage=self.stages[1],
+            status=Order.STATUS_TO_PAY,
             scheduled_at=local_at(0, 11),
             total_amount=Decimal("3000.00"),
-            paid_amount=Decimal("1000.00"),
-            payment_method=Order.PAYMENT_CARD,
+            paid_amount=Decimal("0.00"),
         )
         self.make_order(
-            stage=self.stages[0],
+            status=Order.STATUS_NEW,
             scheduled_at=local_at(0, 12),
             total_amount=Decimal("1000.00"),
             paid_amount=Decimal("0.00"),
@@ -1931,38 +2199,66 @@ class AnalyticsTests(ShopBase):
         self.make_order(
             service=second,
             service_name=second.name,
-            stage=self.stages[-1],
+            status=Order.STATUS_DONE,
+            executor=self.user,
             scheduled_at=local_at(0, 13),
             total_amount=Decimal("5000.00"),
             paid_amount=Decimal("5000.00"),
+            is_paid=True,
             payment_method=Order.PAYMENT_CASH,
         )
 
         data = build_analytics(self.user, "today")
         finance = data["finance"]
-        self.assertEqual(finance["revenue"], Decimal("8000.00"))
-        self.assertEqual(finance["cost"], Decimal("2000.00"))
-        self.assertEqual(finance["profit"], Decimal("6000.00"))
-        self.assertEqual(finance["paid_orders"], 3)
+        self.assertEqual(finance["revenue"], Decimal("7000.00"))
+        self.assertEqual(finance["cost"], Decimal("1500.00"))
+        self.assertEqual(finance["profit"], Decimal("5500.00"))
+        self.assertEqual(finance["paid_orders"], 2)
         self.assertEqual(finance["cash"]["total"], Decimal("7000.00"))
         self.assertEqual(finance["cash"]["count"], 2)
-        self.assertEqual(finance["card"]["total"], Decimal("1000.00"))
-        self.assertEqual(finance["debt_total"], Decimal("3000.00"))
+        self.assertEqual(finance["card"]["total"], Decimal("0.00"))
+        self.assertEqual(finance["to_pay_count"], 1)
+        self.assertEqual(finance["to_pay_total"], Decimal("3000.00"))
         self.assertEqual(finance["completed_count"], 2)
         self.assertEqual(data["top_services"][0]["name"], "Полировка")
         self.assertEqual(data["top_services"][0]["revenue"], Decimal("5000.00"))
         self.assertEqual(data["top_services"][1]["name"], "Компьютерная диагностика")
+        self.assertEqual(len(data["executor_stats"]), 1)
+        self.assertEqual(data["executor_stats"][0]["revenue"], Decimal("7000.00"))
+        self.assertEqual(data["executor_stats"][0]["count"], 2)
+
+    def test_mixed_payment_is_split_between_cash_and_card(self):
+        self.make_order(
+            status=Order.STATUS_DONE,
+            total_amount=Decimal("2000.00"),
+            paid_amount=Decimal("2000.00"),
+            is_paid=True,
+            payment_method=Order.PAYMENT_MIXED,
+            cash_amount=Decimal("500.00"),
+            card_amount=Decimal("1500.00"),
+        )
+        data = build_analytics(self.user, "today")
+        finance = data["finance"]
+        self.assertEqual(finance["cash"]["total"], Decimal("500.00"))
+        self.assertEqual(finance["cash"]["count"], 1)
+        self.assertEqual(finance["card"]["total"], Decimal("1500.00"))
+        self.assertEqual(finance["card"]["count"], 1)
+        self.assertEqual(finance["revenue"], Decimal("2000.00"))
+        self.assertEqual(finance["paid_orders"], 1)
 
     def test_period_bounds(self):
         week_order = self.make_order(
             scheduled_at=local_at(-3),
+            status=Order.STATUS_DONE,
             total_amount=Decimal("2000.00"),
-            paid_amount=Decimal("777.00"),
+            paid_amount=Decimal("2000.00"),
+            is_paid=True,
         )
         self.make_order(
             scheduled_at=local_at(-40),
+            status=Order.STATUS_NEW,
             total_amount=Decimal("1000.00"),
-            paid_amount=Decimal("111.00"),
+            paid_amount=Decimal("0.00"),
         )
 
         today = build_analytics(self.user, "today")
@@ -1984,10 +2280,11 @@ class AnalyticsTests(ShopBase):
         Order.objects.create(
             owner=other,
             client=other_client,
-            stage=PipelineStage.objects.filter(owner=other).first(),
+            status=Order.STATUS_DONE,
             scheduled_at=local_at(0),
             total_amount=Decimal("5000.00"),
             paid_amount=Decimal("5000.00"),
+            is_paid=True,
         )
         data = build_analytics(self.user, "today")
         self.assertEqual(data["finance"]["revenue"], Decimal("0.00"))
@@ -1999,9 +2296,11 @@ class AnalyticsTests(ShopBase):
         self.make_order(
             service=service,
             service_name=service.name,
+            status=Order.STATUS_DONE,
             scheduled_at=local_at(0),
             total_amount=Decimal("1000.00"),
             paid_amount=Decimal("1000.00"),
+            is_paid=True,
         )
         data = build_analytics(self.user, "today")
         self.assertEqual(data["finance"]["missing_cost_count"], 1)
@@ -2009,8 +2308,10 @@ class AnalyticsTests(ShopBase):
     def test_analytics_page(self):
         self.make_order(
             scheduled_at=local_at(0),
+            status=Order.STATUS_DONE,
             total_amount=Decimal("2000.00"),
             paid_amount=Decimal("2000.00"),
+            is_paid=True,
         )
         response = self.client.get(reverse("shop:analytics"), {"period": "today"})
         self.assertEqual(response.status_code, 200)
@@ -2041,12 +2342,18 @@ class SeedDemoTests(TestCase):
         self.assertTrue(all(client.identifier for client in clients))
 
         self.assertEqual(Order.objects.filter(owner=user).count(), 8)
+        self.assertTrue(
+            Order.objects.filter(owner=user, status=Order.STATUS_TO_PAY).exists()
+        )
+        self.assertTrue(
+            Order.objects.filter(owner=user, executor=user).exists()
+        )
         stages = PipelineStage.objects.filter(owner=user).order_by("order", "id")
         self.assertEqual(stages.count(), 5)
         self.assertEqual(stages.last().name, "Выполнено")
 
         kinds = [item["kind"] for item in build_suggestions(user, profile)]
-        self.assertEqual(kinds, ["debt", "stale", "sleeping"])
+        self.assertEqual(kinds, ["payment", "stale", "sleeping"])
 
         analytics = build_analytics(user, "month")
         self.assertGreater(analytics["finance"]["revenue"], Decimal("0.00"))

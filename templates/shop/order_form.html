@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% load sfera %}
+{% load sfera l10n %}
 {% block title %}Новая запись — Сфера{% endblock %}
 
 {% block content %}
@@ -37,11 +37,9 @@
     <div class="card-head">
       <div>
         <h2>Данные записи</h2>
-        <p class="card-hint">Поля со звёздочкой обязательны. Сумму можно поправить вручную.</p>
+        <p class="card-hint">Поля со звёздочкой обязательны. Стоимость подставляется из услуги, но её можно поправить.</p>
       </div>
-      {% if stages %}
-        <span class="badge text-bg-light border">Первый этап: {{ stages.0.name }}</span>
-      {% endif %}
+      <span class="badge text-bg-light border">Статус: {{ status_label }}</span>
     </div>
 
     <div class="form-grid">
@@ -67,7 +65,7 @@
         <select class="form-select" id="id_service" name="service">
           <option value="">Без услуги</option>
           {% for service in form.fields.service.queryset %}
-            <option value="{{ service.pk }}" data-price="{{ service.price }}"
+            <option value="{{ service.pk }}" data-price="{{ service.price|unlocalize }}"
               {% if form.service.value|stringformat:"s" == service.pk|stringformat:"s" %}selected{% endif %}>
               {{ service.name }} — {{ service.price|rub }}
             </option>
@@ -78,28 +76,13 @@
     </div>
 
     <div class="form-grid">
-      <div class="mb-3">
-        <label class="form-label" for="id_stage">Этап<span class="req">*</span></label>
-        <select class="form-select" id="id_stage" name="stage" required>
-          {% for stage in stages %}
-            <option value="{{ stage.pk }}"
-              {% if form.stage.value|stringformat:"s" == stage.pk|stringformat:"s" %}selected{% endif %}>
-              {{ stage.name }}{% if stage.is_final %} · финал{% endif %}
-            </option>
-          {% endfor %}
-        </select>
-        {% for error in form.stage.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
-      </div>
-
+      {% if show_executor_select %}
+        {% include "partials/form_field.html" with field=form.executor %}
+      {% endif %}
       {% include "partials/form_field.html" with field=form.scheduled_at %}
     </div>
 
-    <div class="form-grid form-grid--3">
-      {% include "partials/form_field.html" with field=form.total_amount %}
-      {% include "partials/form_field.html" with field=form.paid_amount %}
-      {% include "partials/form_field.html" with field=form.payment_method %}
-    </div>
-
+    {% include "partials/form_field.html" with field=form.total_amount %}
     {% include "partials/form_field.html" with field=form.work_details %}
 
     <div class="form-actions">
@@ -114,8 +97,13 @@
     <div class="card info-card">
       <h2>{% svg_icon "dashboard" 17 %} Что дальше</h2>
       <ul class="ticks">
-        <li>Запись появится в выбранной колонке воронки.</li>
-        <li>Кнопка «Оплата» примет предоплату или полный расчёт.</li>
+        <li>Запись появится в колонке «Новая заявка».</li>
+        {% if show_executor_select %}
+          <li>Подтвердите заявку и назначьте мастера-исполнителя.</li>
+        {% else %}
+          <li>Подтвердите заявку — единственный мастер назначится автоматически.</li>
+        {% endif %}
+        <li>Полная оплата принимается на этапе «К оплате».</li>
         <li>Работы и материалы сохранятся в истории клиента.</li>
       </ul>
     </div>

@@ -42,9 +42,9 @@
   </article>
 
   <article class="metric-card">
-    <span class="metric-label">Не оплачено</span>
-    <span class="metric-value {% if finance.debt_total > 0 %}is-negative{% endif %}">{{ finance.debt_total|rub }}</span>
-    <span class="metric-note">остаток по записям периода</span>
+    <span class="metric-label">К оплате</span>
+    <span class="metric-value">{{ finance.to_pay_count }}</span>
+    <span class="metric-note">{{ finance.to_pay_total|rub }} ожидают полной оплаты</span>
   </article>
 </div>
 
@@ -70,6 +70,12 @@
         <span class="pay-card__value">{{ finance.card.total|rub }}</span>
         <span class="pay-card__count">{{ finance.card.count|ru_plural:"чек,чека,чеков" }}</span>
       </div>
+      <div class="pay-card">
+        <span class="pay-card__icon">{% svg_icon "wallet" 18 %}</span>
+        <span class="pay-card__label">Перевод</span>
+        <span class="pay-card__value">{{ finance.transfer.total|rub }}</span>
+        <span class="pay-card__count">{{ finance.transfer.count|ru_plural:"чек,чека,чеков" }}</span>
+      </div>
     </div>
 
     {% if finance.other.count %}
@@ -77,6 +83,9 @@
         Без указанного способа оплаты: {{ finance.other.total|rub }} · {{ finance.other.count }} шт.
       </p>
     {% endif %}
+    <p class="analytics-hint">
+      Комбинированная оплата разнесена по наличным и карте.
+    </p>
     {% if finance.missing_cost_count %}
       <p class="analytics-hint analytics-hint--warn">
         У {{ finance.missing_cost_count }} услуг не заполнена себестоимость —
@@ -125,12 +134,52 @@
       </div>
     {% endif %}
   </section>
+
+  <section class="card analytics-card analytics-card--wide" aria-labelledby="executors-title">
+    <div class="card-head">
+      <div>
+        <h2 id="executors-title">Выработка мастеров</h2>
+        <p class="card-hint">Полной оплатой выполненных заказов за период.</p>
+      </div>
+    </div>
+
+    {% if executor_stats %}
+      <div class="table-responsive">
+        <table class="table app-table analytics-table mb-0">
+          <thead>
+            <tr>
+              <th scope="col">Мастер-исполнитель</th>
+              <th scope="col" class="text-end">Заказов</th>
+              <th scope="col" class="text-end">Выручка</th>
+              <th scope="col" class="text-end">Прибыль</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in executor_stats %}
+              <tr>
+                <td>{{ row.name }}</td>
+                <td class="text-end">{{ row.count }}</td>
+                <td class="text-end tabular fw-semibold">{{ row.revenue|rub }}</td>
+                <td class="text-end tabular">{{ row.profit|rub }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="empty-state">
+        {% svg_icon "user" 24 %}
+        <h2>Пока нет выработки</h2>
+        <p>Назначьте исполнителя и примите полную оплату — сумма попадёт сюда.</p>
+      </div>
+    {% endif %}
+  </section>
 </div>
 
 <p class="analytics-note">
   {% svg_icon "alert" 15 %}
-  Выручка считается по сумме «Оплачено» у записей с датой визита в выбранном периоде.
-  Прибыль = оплачено − себестоимость материалов по визитам, где была оплата.
+  Выручка считается по полным оплатам заказов со статусом «Выполнено» в выбранном периоде.
+  Прибыль = оплачено − себестоимость материалов по этим заказам.
   Себестоимость берётся из текущего прайса услуги.
 </p>
 {% endblock %}

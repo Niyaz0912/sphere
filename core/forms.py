@@ -124,6 +124,7 @@ class MasterProfileForm(BootstrapFormMixin, forms.ModelForm):
             "phone",
             "telegram",
             "address",
+            "review_url",
             "theme",
             "work_days",
             "work_hours",
@@ -156,6 +157,12 @@ class MasterProfileForm(BootstrapFormMixin, forms.ModelForm):
             "telegram": forms.TextInput(attrs={"placeholder": "@sfera"}),
             "address": forms.TextInput(
                 attrs={"placeholder": "г. Москва, ул. Примерная, 10"}
+            ),
+            "review_url": forms.URLInput(
+                attrs={
+                    "placeholder": "https://2gis.ru/company/…",
+                    "inputmode": "url",
+                }
             ),
             "work_days": forms.Select(),
             "work_hours": forms.TextInput(attrs={"placeholder": "09:00 - 20:00"}),

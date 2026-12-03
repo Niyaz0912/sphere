@@ -49,9 +49,9 @@
     <span class="metric-note">по фактическим оплатам</span>
   </article>
   <article class="metric-card">
-    <span class="metric-label">Осталось доплатить</span>
-    <span class="metric-value {% if debt > 0 %}is-negative{% endif %}">{{ debt|rub }}</span>
-    <span class="metric-note">из {{ total_billed|rub }} по заказам</span>
+    <span class="metric-label">К оплате</span>
+    <span class="metric-value">{{ to_pay_count }}</span>
+    <span class="metric-note">{{ to_pay_total|rub }} из {{ total_billed|rub }}</span>
   </article>
   <article class="metric-card">
     <span class="metric-label">Последний визит</span>
@@ -89,10 +89,9 @@
           <tr>
             <th scope="col">Дата</th>
             <th scope="col">Услуга и работы</th>
-            <th scope="col">Этап</th>
+            <th scope="col">Исполнитель</th>
+            <th scope="col">Статус</th>
             <th scope="col" class="text-end">Сумма</th>
-            <th scope="col" class="text-end">Оплачено</th>
-            <th scope="col" class="text-end">Долг</th>
           </tr>
         </thead>
         <tbody>
@@ -108,14 +107,11 @@
                   <span class="history-details">{{ order.work_details|linebreaksbr }}</span>
                 {% endif %}
               </td>
-              <td data-label="Этап">
-                <span class="badge text-bg-{{ order.stage.color }}">{{ order.stage.name }}</span>
+              <td data-label="Исполнитель">{{ order.executor_name|default:"—" }}</td>
+              <td data-label="Статус">
+                <span class="badge text-bg-{{ order.status_color }}">{{ order.status_label }}</span>
               </td>
               <td data-label="Сумма" class="text-end tabular">{{ order.total_amount|rub }}</td>
-              <td data-label="Оплачено" class="text-end tabular">{{ order.paid_amount|rub }}</td>
-              <td data-label="Долг" class="text-end tabular {% if order.debt_amount > 0 %}is-debt{% endif %}">
-                {{ order.debt_amount|rub }}
-              </td>
             </tr>
           {% endfor %}
         </tbody>

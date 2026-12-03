@@ -6,6 +6,7 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 
 from django.contrib import messages
+from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.db.models import F, Q
@@ -23,6 +24,7 @@ from . import analytics as analytics_service
 from . import scheduling
 from .assistant import build_suggestions
 from .excel import export_workbook, import_workbook, template_workbook
+from .executors import executor_options, single_executor
 from .forms import (
     OrderForm,
     PaymentForm,
@@ -31,7 +33,7 @@ from .forms import (
     ServicePhotoCaptionForm,
     ServicePhotoUploadForm,
 )
-from .models import Order, PipelineStage, PromoOffer, Service, ServicePhoto
+from .models import Order, PromoOffer, Service, ServicePhoto
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +41,8 @@ LIST_FILTERS = [
     ("active", "Все активные"),
     ("today", "Сегодня"),
     ("tomorrow", "Завтра"),
-    ("done", "Завершённые"),
+    ("to_pay", "К оплате"),
+    ("done", "Выполненные"),
 ]
 KANBAN_LIMIT = 80
 
@@ -97,23 +100,6 @@ def _next_hour():
     return moment.replace(minute=0, second=0, microsecond=0)
 
 
-def _attach_stage_links(orders, stages):
-    """Проставляет next_stage_obj, чтобы шаблон не делал запрос на каждую карточку."""
-    next_map = {
-        stages[index].pk: stages[index + 1] for index in range(len(stages) - 1)
-    }
-    for order in orders:
-        order.next_stage_obj = next_map.get(order.stage_id)
-
-
-def _ensure_stages(user):
-    stages = list(PipelineStage.objects.filter(owner=user).order_by("order", "id"))
-    if not stages:
-        PipelineStage.seed_defaults(user)
-        stages = list(PipelineStage.objects.filter(owner=user).order_by("order", "id"))
-    return stages
-
-
 # --------------------------------------------------------------------------- #
 # Рабочий стол
 # --------------------------------------------------------------------------- #
@@ -123,7 +109,6 @@ def _ensure_stages(user):
 def dashboard(request):
     user = request.user
     profile = MasterProfile.for_user(user)
-    stages = _ensure_stages(user)
 
     view_mode = request.GET.get("view") or request.GET.get("mode") or "kanban"
     if view_mode not in ("kanban", "list"):
@@ -135,25 +120,32 @@ def dashboard(request):
 
     orders = list(
         Order.objects.filter(owner=user)
-        .select_related("client", "service", "stage")
+        .select_related(
+            "client",
+            "service",
+            "executor",
+            "executor__master_profile",
+            "owner__master_profile",
+            "stage",
+        )
         .order_by("scheduled_at", "id")
     )
-    _attach_stage_links(orders, stages)
 
     columns = []
-    for stage in stages:
-        items = [order for order in orders if order.stage_id == stage.pk]
+    for status, label in Order.STATUS_CHOICES:
+        items = [order for order in orders if order.status == status]
         items.sort(
             key=lambda order: (order.scheduled_at, order.pk),
-            reverse=stage.is_final,
+            reverse=status == Order.STATUS_DONE,
         )
         columns.append(
             {
-                "stage": stage,
+                "status": status,
+                "label": label,
+                "color": Order.STATUS_COLORS.get(status, "secondary"),
                 "orders": items[:KANBAN_LIMIT],
                 "count": len(items),
                 "total": sum((order.total_amount for order in items), Decimal("0.00")),
-                "debt": sum((order.debt_amount for order in items), Decimal("0.00")),
                 "hidden": max(len(items) - KANBAN_LIMIT, 0),
             }
         )
@@ -176,30 +168,41 @@ def dashboard(request):
             if tomorrow_start <= order.scheduled_at < tomorrow_start + timedelta(days=1)
         ]
     elif filter_key == "done":
-        list_orders = [order for order in orders if order.stage.is_final]
+        list_orders = [order for order in orders if order.status == Order.STATUS_DONE]
+    elif filter_key == "to_pay":
+        list_orders = [
+            order for order in orders if order.status == Order.STATUS_TO_PAY
+        ]
     else:
-        list_orders = [order for order in orders if not order.stage.is_final]
+        list_orders = [order for order in orders if order.status != Order.STATUS_DONE]
 
-    if filter_key == "done":
+    if filter_key in ("done", "to_pay"):
         list_orders.sort(key=lambda order: order.scheduled_at, reverse=True)
 
-    active_orders = [order for order in orders if not order.stage.is_final]
+    active_orders = [order for order in orders if order.status != Order.STATUS_DONE]
+    to_pay_orders = [order for order in orders if order.status == Order.STATUS_TO_PAY]
     month_start = _local_day_start(today.replace(day=1))
     month_end = _local_day_start(
         (today.replace(day=28) + timedelta(days=4)).replace(day=1)
     )
     has_services = Service.objects.filter(owner=user).exists()
+    executors = executor_options()
+    show_executor_select = len(executors) > 1
     stats = {
         "active": len(active_orders),
         "today": sum(
             1 for order in orders if today_start <= order.scheduled_at < today_end
         ),
-        "debt": sum((order.debt_amount for order in orders), Decimal("0.00")),
+        "to_pay_count": len(to_pay_orders),
+        "to_pay_total": sum(
+            (order.total_amount for order in to_pay_orders), Decimal("0.00")
+        ),
         "paid_month": sum(
             (
                 order.paid_amount
                 for order in orders
-                if month_start <= order.scheduled_at < month_end
+                if order.status == Order.STATUS_DONE
+                and month_start <= order.scheduled_at < month_end
             ),
             Decimal("0.00"),
         ),
@@ -219,6 +222,8 @@ def dashboard(request):
             "suggestions": build_suggestions(user, profile),
             "order_form": OrderForm(owner=user),
             "payment_form": PaymentForm(),
+            "executors": executors,
+            "show_executor_select": show_executor_select,
             "today": today,
             "has_services": has_services,
             "public_url": request.build_absolute_uri(profile.get_absolute_url()),
@@ -229,14 +234,9 @@ def dashboard(request):
 @login_required
 def order_create(request):
     user = request.user
-    stages = _ensure_stages(user)
     clients = list(Client.objects.filter(owner=user).order_by("name"))
 
-    initial = {
-        "stage": stages[0] if stages else None,
-        "scheduled_at": _next_hour(),
-        "payment_method": Order.PAYMENT_NONE,
-    }
+    initial = {"scheduled_at": _next_hour()}
     client_id = request.GET.get("client")
     if client_id:
         selected = next(
@@ -250,6 +250,8 @@ def order_create(request):
         if form.is_valid():
             order = form.save(commit=False)
             order.owner = user
+            if not order.status:
+                order.status = Order.STATUS_NEW
             order.save()
             messages.success(
                 request,
@@ -265,9 +267,10 @@ def order_create(request):
         "shop/order_form.html",
         {
             "form": form,
-            "stages": stages,
             "clients": clients,
             "title": "Новая запись",
+            "status_label": Order.STATUS_LABELS[Order.STATUS_NEW],
+            "show_executor_select": len(executor_options()) > 1,
         },
     )
 
@@ -299,14 +302,24 @@ def order_edit(request, pk):
 @login_required
 @require_POST
 def order_pay(request, pk):
+    """Единовременная полная оплата заказа на этапе «К оплате»."""
     order = get_object_or_404(Order, pk=pk, owner=request.user)
-    if order.debt_amount <= 0:
+    if order.status != Order.STATUS_TO_PAY:
         return JsonResponse(
-            {"ok": False, "error": "Этот заказ уже полностью оплачен.", "errors": {}},
+            {
+                "ok": False,
+                "error": "Оплату можно принять только на этапе «К оплате».",
+                "errors": {},
+            },
+            status=400,
+        )
+    if order.is_paid:
+        return JsonResponse(
+            {"ok": False, "error": "Заказ уже полностью оплачен.", "errors": {}},
             status=400,
         )
 
-    form = PaymentForm(request.POST)
+    form = PaymentForm(request.POST, total_amount=order.total_amount)
     if not form.is_valid():
         return JsonResponse(
             {
@@ -317,25 +330,51 @@ def order_pay(request, pk):
             status=400,
         )
 
-    amount = form.cleaned_data["amount"]
-    if amount > order.debt_amount:
-        message = f"Сумма больше долга {rub(order.debt_amount)}. Уменьшите платёж."
-        return JsonResponse(
-            {"ok": False, "error": message, "errors": {"amount": message}},
-            status=400,
-        )
+    method = form.cleaned_data["payment_method"]
+    zero = Decimal("0.00")
+    if method == Order.PAYMENT_MIXED:
+        cash_amount = form.cleaned_data.get("cash_amount") or zero
+        card_amount = form.cleaned_data.get("card_amount") or zero
+    elif method == Order.PAYMENT_CASH:
+        cash_amount = order.total_amount
+        card_amount = zero
+    elif method == Order.PAYMENT_CARD:
+        cash_amount = zero
+        card_amount = order.total_amount
+    else:
+        cash_amount = zero
+        card_amount = zero
 
-    order.paid_amount += amount
-    order.payment_method = form.cleaned_data["payment_method"]
-    order.save(update_fields=["paid_amount", "payment_method", "updated_at"])
+    order.paid_amount = order.total_amount
+    order.is_paid = True
+    order.payment_method = method
+    order.cash_amount = cash_amount
+    order.card_amount = card_amount
+    order.status = Order.STATUS_DONE
+    order.save(
+        update_fields=[
+            "paid_amount",
+            "is_paid",
+            "payment_method",
+            "cash_amount",
+            "card_amount",
+            "status",
+            "updated_at",
+        ]
+    )
 
-    message = f"Принято {rub(amount)}. Остаток долга: {rub(order.debt_amount)}."
+    message = (
+        f"Оплата принята: {rub(order.total_amount)}. "
+        "Заказ переведён в «Выполнено»."
+    )
     return JsonResponse(
         {
             "ok": True,
             "message": message,
+            "status": order.status,
+            "status_label": order.status_label,
+            "payment_label": order.payment_label,
             "paid_amount": str(order.paid_amount),
-            "debt_amount": str(order.debt_amount),
             "redirect": reverse("shop:dashboard"),
         }
     )
@@ -345,24 +384,96 @@ def order_pay(request, pk):
 @require_POST
 def order_advance(request, pk):
     order = get_object_or_404(Order, pk=pk, owner=request.user)
-    next_stage = order.next_stage()
+    if order.status == Order.STATUS_TO_PAY:
+        message = "Сначала примите полную оплату по заказу."
+        if _wants_json(request):
+            return JsonResponse({"ok": False, "error": message}, status=400)
+        messages.error(request, message)
+        return _redirect_back(request)
 
-    if next_stage is None:
-        message = "Запись уже на последнем этапе воронки."
+    next_status = order.next_status
+    if next_status is None:
+        message = "Заказ уже выполнен."
         if _wants_json(request):
             return JsonResponse({"ok": False, "error": message}, status=400)
         messages.info(request, message)
         return _redirect_back(request)
 
-    order.stage = next_stage
-    order.save(update_fields=["stage", "updated_at"])
-    message = f"{order.client.name}: этап «{next_stage.name}»."
+    order.status = next_status
+    update_fields = ["status", "updated_at"]
+    if next_status in (Order.STATUS_CONFIRMED, Order.STATUS_IN_PROGRESS):
+        only_executor = single_executor()
+        if only_executor is not None:
+            order.executor = only_executor
+            update_fields.append("executor")
+    order.save(update_fields=update_fields)
+    message = f"{order.client.name}: статус «{order.status_label}»."
+    if order.executor_id:
+        message += f" Исполнитель: {order.executor_name}."
     if _wants_json(request):
         return JsonResponse(
             {
                 "ok": True,
                 "message": message,
-                "stage": next_stage.name,
+                "status": order.status,
+                "status_label": order.status_label,
+                "redirect": reverse("shop:dashboard"),
+            }
+        )
+    messages.success(request, message)
+    return _redirect_back(request)
+
+
+@login_required
+@require_POST
+def order_executor(request, pk):
+    order = get_object_or_404(Order, pk=pk, owner=request.user)
+    raw_executor = (
+        request.POST.get("executor")
+        or request.POST.get("executor_id")
+        or ""
+    ).strip()
+    executor = None
+    if raw_executor:
+        if not raw_executor.isdigit():
+            message = "Исполнитель не найден."
+            if _wants_json(request):
+                return JsonResponse(
+                    {"ok": False, "error": message, "errors": {"executor": message}},
+                    status=400,
+                )
+            messages.error(request, message)
+            return _redirect_back(request)
+        executor = get_user_model().objects.filter(
+            pk=int(raw_executor), is_active=True
+        ).first()
+        if executor is None:
+            master_profile = MasterProfile.objects.filter(
+                pk=int(raw_executor), user__is_active=True
+            ).first()
+            executor = master_profile.user if master_profile else None
+        if executor is None:
+            message = "Исполнитель не найден."
+            if _wants_json(request):
+                return JsonResponse(
+                    {"ok": False, "error": message, "errors": {"executor": message}},
+                    status=400,
+                )
+            messages.error(request, message)
+            return _redirect_back(request)
+
+    order.executor = executor
+    order.save(update_fields=["executor", "updated_at"])
+    message = (
+        f"Исполнитель: {order.executor_name}." if executor else "Исполнитель снят."
+    )
+    if _wants_json(request):
+        return JsonResponse(
+            {
+                "ok": True,
+                "message": message,
+                "executor_id": executor.pk if executor else None,
+                "executor_name": order.executor_name,
                 "redirect": reverse("shop:dashboard"),
             }
         )

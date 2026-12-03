@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% load sfera %}
+{% load sfera l10n %}
 {% block title %}Услуги — Сфера{% endblock %}
 
 {% block content %}
@@ -110,9 +110,9 @@
                         data-bs-toggle="modal" data-bs-target="#serviceModal"
                         data-service-id="{{ service.pk }}"
                         data-service-name="{{ service.name }}"
-                        data-service-price="{{ service.price }}"
-                        data-service-old-price="{{ service.old_price|default_if_none:'' }}"
-                        data-service-cost="{{ service.cost_price }}"
+                        data-service-price="{{ service.price|unlocalize }}"
+                        data-service-old-price="{{ service.old_price|default_if_none:''|unlocalize }}"
+                        data-service-cost="{{ service.cost_price|unlocalize }}"
                         data-service-duration="{{ service.duration_minutes }}"
                         data-service-express="{% if service.is_express %}1{% else %}0{% endif %}"
                         data-service-pause-start="{{ service.pause_start_min|default_if_none:'' }}"

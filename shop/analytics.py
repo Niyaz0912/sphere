@@ -38,34 +38,54 @@ def build_analytics(owner, period: str = "today") -> dict:
             owner=owner,
             scheduled_at__gte=start,
             scheduled_at__lt=end,
-        ).select_related("service", "stage")
+        ).select_related(
+            "service", "executor", "executor__master_profile"
+        )
     )
 
     revenue = sum((order.paid_amount for order in orders), ZERO)
-    paid_orders = [order for order in orders if order.paid_amount > 0]
+    paid_orders = [order for order in orders if order.is_paid]
     # Себестоимость материалов учитываем по визитам, где уже были деньги.
     cost = sum((order.cost_amount for order in paid_orders), ZERO)
     profit = revenue - cost
     margin = (profit / revenue * 100) if revenue > 0 else ZERO
     avg_check = (revenue / len(paid_orders)) if paid_orders else ZERO
-    debt_total = sum((order.debt_amount for order in orders), ZERO)
+    to_pay_orders = [
+        order for order in orders if order.status == Order.STATUS_TO_PAY
+    ]
+    to_pay_total = sum((order.total_amount for order in to_pay_orders), ZERO)
 
     payment = {
         Order.PAYMENT_CASH: {"total": ZERO, "count": 0},
         Order.PAYMENT_CARD: {"total": ZERO, "count": 0},
+        Order.PAYMENT_TRANSFER: {"total": ZERO, "count": 0},
         "other": {"total": ZERO, "count": 0},
     }
     top: dict[str, dict] = {}
+    executor_rows: dict[str, dict] = {}
     missing_cost = 0
 
     for order in paid_orders:
-        method = (
-            order.payment_method
-            if order.payment_method in payment
-            else "other"
-        )
-        payment[method]["total"] += order.paid_amount
-        payment[method]["count"] += 1
+        if order.payment_method == Order.PAYMENT_MIXED:
+            if order.cash_amount > 0:
+                payment[Order.PAYMENT_CASH]["total"] += order.cash_amount
+                payment[Order.PAYMENT_CASH]["count"] += 1
+            if order.card_amount > 0:
+                payment[Order.PAYMENT_CARD]["total"] += order.card_amount
+                payment[Order.PAYMENT_CARD]["count"] += 1
+        else:
+            method = (
+                order.payment_method
+                if order.payment_method in payment
+                else "other"
+            )
+            amount = order.paid_amount
+            if order.payment_method == Order.PAYMENT_CASH and order.cash_amount:
+                amount = order.cash_amount
+            elif order.payment_method == Order.PAYMENT_CARD and order.card_amount:
+                amount = order.card_amount
+            payment[method]["total"] += amount
+            payment[method]["count"] += 1
 
         name = order.service_name or "Без услуги"
         row = top.setdefault(
@@ -78,12 +98,30 @@ def build_analytics(owner, period: str = "today") -> dict:
         if order.service_id and order.service and order.service.cost_price <= 0:
             missing_cost += 1
 
+        executor_name = order.executor_name or "Без исполнителя"
+        executor_row = executor_rows.setdefault(
+            executor_name,
+            {
+                "name": executor_name,
+                "count": 0,
+                "revenue": ZERO,
+                "profit": ZERO,
+            },
+        )
+        executor_row["count"] += 1
+        executor_row["revenue"] += order.paid_amount
+        executor_row["profit"] += order.profit_amount
+
     top_services = sorted(
         top.values(),
         key=lambda row: (-row["revenue"], -row["count"], row["name"].lower()),
     )[:5]
+    executor_stats = sorted(
+        executor_rows.values(),
+        key=lambda row: (-row["revenue"], -row["count"], row["name"].lower()),
+    )
 
-    completed = [order for order in orders if order.stage.is_final]
+    completed = [order for order in orders if order.status == Order.STATUS_DONE]
 
     return {
         "period": period,
@@ -98,11 +136,14 @@ def build_analytics(owner, period: str = "today") -> dict:
             "paid_orders": len(paid_orders),
             "orders_count": len(orders),
             "completed_count": len(completed),
-            "debt_total": debt_total,
+            "to_pay_count": len(to_pay_orders),
+            "to_pay_total": to_pay_total,
             "cash": payment[Order.PAYMENT_CASH],
             "card": payment[Order.PAYMENT_CARD],
+            "transfer": payment[Order.PAYMENT_TRANSFER],
             "other": payment["other"],
             "missing_cost_count": missing_cost,
         },
         "top_services": top_services,
+        "executor_stats": executor_stats,
     }

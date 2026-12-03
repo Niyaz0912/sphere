@@ -9,7 +9,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from shop import scheduling
-from shop.models import PipelineStage, PromoOffer, Service
+from shop.models import Order, PipelineStage, PromoOffer, Service
 
 from .forms import ClientForm, MasterProfileForm, PublicBookingForm, RegisterForm
 from .models import Client, MasterProfile
@@ -119,13 +119,16 @@ def client_list(request):
 def client_detail(request, pk):
     client = get_object_or_404(Client, pk=pk, owner=request.user)
     orders = list(
-        client.orders.select_related("service", "stage").order_by(
-            "-scheduled_at", "-created_at"
-        )
+        client.orders.select_related(
+            "service", "executor", "executor__master_profile"
+        ).order_by("-scheduled_at", "-created_at")
     )
     total_paid = sum((order.paid_amount for order in orders), start=0)
     total_billed = sum((order.total_amount for order in orders), start=0)
-    completed = [order for order in orders if order.stage.is_final]
+    completed = [order for order in orders if order.status == Order.STATUS_DONE]
+    to_pay_orders = [
+        order for order in orders if order.status == Order.STATUS_TO_PAY
+    ]
     now = timezone.now()
     past_visits = [
         order.scheduled_at for order in orders if order.scheduled_at <= now
@@ -140,7 +143,10 @@ def client_detail(request, pk):
             "orders": orders,
             "total_paid": total_paid,
             "total_billed": total_billed,
-            "debt": max(total_billed - total_paid, 0),
+            "to_pay_total": sum(
+                (order.total_amount for order in to_pay_orders), start=0
+            ),
+            "to_pay_count": len(to_pay_orders),
             "completed_count": len(completed),
             "last_visit": last_visit,
         },
@@ -376,9 +382,6 @@ def public_master(request, slug):
         .order_by("price", "name")
     )
     services = list(services_qs)
-    stages = list(
-        PipelineStage.objects.filter(owner=owner).order_by("order", "id")
-    )
 
     today = timezone.localdate()
     active_promos = list(
@@ -412,7 +415,6 @@ def public_master(request, slug):
                     scheduled_at=scheduled_at,
                     client_name=form.cleaned_data["name"],
                     phone=form.cleaned_data["phone"],
-                    stage=stages[0] if stages else None,
                 )
             except scheduling.BookingError as error:
                 form.add_error("scheduled_at", str(error))

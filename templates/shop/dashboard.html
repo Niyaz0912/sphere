@@ -42,7 +42,7 @@
   <article class="metric-card">
     <span class="metric-label">Активные записи</span>
     <span class="metric-value">{{ stats.active }}</span>
-    <span class="metric-note">новые, в работе и предоплата</span>
+    <span class="metric-note">в работе и ожидают действий</span>
   </article>
   <article class="metric-card">
     <span class="metric-label">Сегодня</span>
@@ -50,14 +50,14 @@
     <span class="metric-note">{{ stats.today|ru_plural:"визит,визита,визитов" }} по расписанию</span>
   </article>
   <article class="metric-card">
-    <span class="metric-label">Ожидаем оплату</span>
-    <span class="metric-value {% if stats.debt > 0 %}is-negative{% endif %}">{{ stats.debt|rub }}</span>
-    <span class="metric-note">остатки по всем записям</span>
+    <span class="metric-label">К оплате</span>
+    <span class="metric-value">{{ stats.to_pay_count }}</span>
+    <span class="metric-note">{{ stats.to_pay_total|rub }} к получению</span>
   </article>
   <article class="metric-card metric-card--accent">
     <span class="metric-label">Оплачено за месяц</span>
     <span class="metric-value">{{ stats.paid_month|rub }}</span>
-    <span class="metric-note">по датам визитов с 1-го числа</span>
+    <span class="metric-note">по выполненным заказам</span>
   </article>
 </div>
 
@@ -67,7 +67,7 @@
       <span class="assistant__icon">{% svg_icon "sparkles" 19 %}</span>
       <div>
         <h2 id="assistant-title">Умный помощник</h2>
-        <p>Правила по вашим записям: долги, зависшие заявки и клиенты, которых пора вернуть.</p>
+        <p>Правила по вашим записям: оплата, зависшие заявки и клиенты, которых пора вернуть.</p>
       </div>
       <span class="assistant__count">{{ suggestions|length }}</span>
     </div>
@@ -110,7 +110,7 @@
       <span class="assistant__icon">{% svg_icon "sparkles" 19 %}</span>
       <div>
         <h2>Умный помощник</h2>
-        <p>Проверил записи: долгов нет, заявки не зависли, клиенты на связи.</p>
+        <p>Проверил записи: всё оплачено, заявки не зависли, клиенты на связи.</p>
       </div>
       <span class="assistant__count assistant__count--ok">{% svg_icon "check" 14 %}</span>
     </div>
@@ -146,31 +146,20 @@
   {% for column in columns %}
     <div class="kanban-col">
       <header class="kanban-col__head">
-        <span class="stage-dot stage-dot--{{ column.stage.color }}" aria-hidden="true"></span>
-        <h2 class="kanban-col__name">{{ column.stage.name }}</h2>
-        {% if column.stage.is_final %}
-          <span class="stage-final" title="Финальный этап — успешное завершение">{% svg_icon "check" 12 %}</span>
-        {% endif %}
+        <span class="stage-dot stage-dot--{{ column.color }}" aria-hidden="true"></span>
+        <h2 class="kanban-col__name">{{ column.label }}</h2>
         <span class="kanban-col__count">{{ column.count }}</span>
         <span class="kanban-col__sum">{{ column.total|rub }}</span>
       </header>
 
       <div class="kanban-col__body">
         {% for order in column.orders %}
-          <article class="order-card {% if order.scheduled_at|date:'Y-m-d' == today|date:'Y-m-d' %}order-card--today{% endif %} {% if order.is_overdue and order.debt_amount > 0 %}order-card--overdue{% endif %} {% if order.is_overbook %}order-card--express{% endif %}"
+          <article class="order-card {% if order.scheduled_at|date:'Y-m-d' == today|date:'Y-m-d' %}order-card--today{% endif %} {% if order.is_overbook %}order-card--express{% endif %}"
                    data-order-card="{{ order.pk }}">
             <header class="order-card__head">
               <a class="order-card__client" href="{% url 'core:client_detail' order.client_id %}">{{ order.client.name }}</a>
-              {% if order.debt_amount > 0 %}
-                <span class="money-chip money-chip--debt" title="Остаток к оплате">{{ order.debt_amount|rub }}</span>
-              {% elif order.paid_amount > 0 %}
-                <span class="money-chip money-chip--paid" title="Оплачено полностью">оплачено</span>
-              {% endif %}
             </header>
 
-            {% if order.client.identifier %}
-              <p class="order-card__object">{% svg_icon "car" 14 %} {{ order.client.identifier }}</p>
-            {% endif %}
             <p class="order-card__service">
               {% if order.is_overbook %}
                 <span class="badge text-bg-warning order-card__express" title="Экспресс-запись поверх графика">Экспресс</span>
@@ -178,53 +167,32 @@
               {{ order.service_name|default:"Без услуги" }}
             </p>
             <p class="order-card__date">{% svg_icon "calendar" 14 %} {{ order.scheduled_at|date:"d.m.Y · H:i" }}</p>
+            <p class="order-card__amount">{{ order.total_amount|rub }}</p>
 
-            <dl class="order-card__money">
-              <div><dt>Итого</dt><dd>{{ order.total_amount|rub }}</dd></div>
-              <div><dt>Оплачено</dt><dd>{{ order.paid_amount|rub }}</dd></div>
-              <div><dt>Долг</dt><dd class="{% if order.debt_amount > 0 %}is-debt{% endif %}">{{ order.debt_amount|rub }}</dd></div>
-            </dl>
+            {% if order.executor %}
+              <p class="order-card__executor">{% svg_icon "user" 14 %} {{ order.executor_name }}</p>
+            {% endif %}
 
-            <footer class="order-card__actions">
-              {% if order.next_stage_obj %}
-                <form method="post" action="{% url 'shop:order_advance' order.pk %}" class="js-advance">
+            {% if show_executor_select %}
+              {% if order.status == "confirmed" or order.status == "in_progress" %}
+                <form method="post" action="{% url 'shop:order_executor' order.pk %}"
+                      class="executor-form" data-ajax-form="order-executor">
                   {% csrf_token %}
-                  <input type="hidden" name="next" value="{{ request.get_full_path }}">
-                  <button class="btn btn-sm btn-stage" type="submit"
-                          title="Перевести на этап «{{ order.next_stage_obj.name }}»">
-                    {% svg_icon "arrow-right" 14 %} {{ order.next_stage_obj.name }}
-                  </button>
+                  <label class="visually-hidden" for="executor-{{ order.pk }}">Мастер-исполнитель</label>
+                  <select class="form-select form-select-sm" id="executor-{{ order.pk }}" name="executor">
+                    <option value="">Не назначен</option>
+                    {% for employee in executors %}
+                      <option value="{{ employee.id }}" {% if order.executor_id == employee.id %}selected{% endif %}>
+                        {{ employee.name }}
+                      </option>
+                    {% endfor %}
+                  </select>
+                  <button class="btn btn-outline-secondary btn-sm" type="submit">ОК</button>
                 </form>
               {% endif %}
+            {% endif %}
 
-              {% if order.debt_amount > 0 %}
-                <button type="button" class="btn btn-sm btn-sell"
-                        data-bs-toggle="modal" data-bs-target="#payModal"
-                        data-pay-url="{% url 'shop:order_pay' order.pk %}"
-                        data-order-label="{{ order.client.name }} · {{ order.scheduled_at|date:'d.m.Y H:i' }}"
-                        data-debt="{{ order.debt_amount }}"
-                        data-payment="{{ order.payment_method }}">
-                  {% svg_icon "wallet" 14 %} Оплата
-                </button>
-              {% endif %}
-
-              <button type="button" class="btn btn-icon btn-sm" title="Изменить запись"
-                      aria-label="Изменить запись {{ order.client.name }}"
-                      data-bs-toggle="modal" data-bs-target="#orderModal"
-                      data-edit-url="{% url 'shop:order_edit' order.pk %}"
-                      data-order-id="{{ order.pk }}"
-                      data-client-name="{{ order.client.name }}"
-                      data-client-id="{{ order.client_id }}"
-                      data-service-id="{{ order.service_id|default:'' }}"
-                      data-stage-id="{{ order.stage_id }}"
-                      data-scheduled="{{ order.scheduled_at|date:'Y-m-d\TH:i' }}"
-                      data-total="{{ order.total_amount }}"
-                      data-paid="{{ order.paid_amount }}"
-                      data-payment="{{ order.payment_method }}"
-                      data-details="{{ order.work_details }}">
-                {% svg_icon "edit" 15 %}
-              </button>
-            </footer>
+            {% include "partials/order_actions.html" with order=order %}
           </article>
         {% empty %}
           <div class="kanban-empty">
@@ -253,12 +221,10 @@
         <tr>
           <th scope="col">Дата</th>
           <th scope="col">Клиент</th>
-          <th scope="col">Объект</th>
           <th scope="col">Услуга</th>
-          <th scope="col">Этап</th>
+          <th scope="col">Исполнитель</th>
+          <th scope="col">Статус</th>
           <th scope="col" class="text-end">Сумма</th>
-          <th scope="col" class="text-end">Оплачено</th>
-          <th scope="col" class="text-end">Долг</th>
           <th scope="col" class="text-end">Действия</th>
         </tr>
       </thead>
@@ -271,11 +237,9 @@
             </td>
             <td data-label="Клиент">
               <a class="table-client" href="{% url 'core:client_detail' order.client_id %}">{{ order.client.name }}</a>
-            </td>
-            <td data-label="Объект">
               {% if order.client.identifier %}
-                <span class="object-chip">{% svg_icon "car" 13 %} {{ order.client.identifier }}</span>
-              {% else %}<span class="text-muted">—</span>{% endif %}
+                <span class="client-cell__note">{{ order.client.identifier }}</span>
+              {% endif %}
             </td>
             <td data-label="Услуга">
               {% if order.is_overbook %}
@@ -283,55 +247,28 @@
               {% endif %}
               {{ order.service_name|default:"Без услуги" }}
             </td>
-            <td data-label="Этап">
-              <span class="badge text-bg-{{ order.stage.color }}">{{ order.stage.name }}</span>
+            <td data-label="Исполнитель">
+              {{ order.executor_name|default:"—" }}
+            </td>
+            <td data-label="Статус">
+              <span class="badge text-bg-{{ order.status_color }}">{{ order.status_label }}</span>
             </td>
             <td data-label="Сумма" class="text-end tabular">{{ order.total_amount|rub }}</td>
-            <td data-label="Оплачено" class="text-end tabular">{{ order.paid_amount|rub }}</td>
-            <td data-label="Долг" class="text-end tabular {% if order.debt_amount > 0 %}is-debt{% endif %}">
-              {{ order.debt_amount|rub }}
-            </td>
             <td data-label="Действия" class="text-end">
-              <div class="row-actions">
-                {% if order.debt_amount > 0 %}
-                  <button type="button" class="btn btn-sm btn-sell"
-                          data-bs-toggle="modal" data-bs-target="#payModal"
-                          data-pay-url="{% url 'shop:order_pay' order.pk %}"
-                          data-order-label="{{ order.client.name }} · {{ order.scheduled_at|date:'d.m.Y H:i' }}"
-                          data-debt="{{ order.debt_amount }}"
-                          data-payment="{{ order.payment_method }}">
-                    Принять оплату
-                  </button>
-                {% endif %}
-                <button type="button" class="btn btn-icon btn-sm" title="Изменить"
-                        aria-label="Изменить запись {{ order.client.name }}"
-                        data-bs-toggle="modal" data-bs-target="#orderModal"
-                        data-edit-url="{% url 'shop:order_edit' order.pk %}"
-                        data-order-id="{{ order.pk }}"
-                        data-client-name="{{ order.client.name }}"
-                        data-client-id="{{ order.client_id }}"
-                        data-service-id="{{ order.service_id|default:'' }}"
-                        data-stage-id="{{ order.stage_id }}"
-                        data-scheduled="{{ order.scheduled_at|date:'Y-m-d\TH:i' }}"
-                        data-total="{{ order.total_amount }}"
-                        data-paid="{{ order.paid_amount }}"
-                        data-payment="{{ order.payment_method }}"
-                        data-details="{{ order.work_details }}">
-                  {% svg_icon "edit" 15 %}
-                </button>
-              </div>
+              {% include "partials/order_actions.html" with order=order %}
             </td>
           </tr>
         {% empty %}
           <tr class="empty-row">
-            <td colspan="9">
+            <td colspan="7">
               <div class="empty-state">
                 {% svg_icon "calendar" 26 %}
                 <h2>Записей нет</h2>
                 <p>
                   {% if filter_key == "today" %}На сегодня записей нет — можно отдохнуть.
                   {% elif filter_key == "tomorrow" %}На завтра пока свободно.
-                  {% elif filter_key == "done" %}Завершённых записей ещё нет.
+                  {% elif filter_key == "done" %}Выполненных записей ещё нет.
+                  {% elif filter_key == "to_pay" %}Заказов к оплате нет.
                   {% else %}Добавьте первую запись или дождитесь заявки с публичной страницы.{% endif %}
                 </p>
                 {% if has_services %}
@@ -373,30 +310,22 @@
               {{ order_form.service }}
               <span class="invalid-feedback d-block" data-field-error="service"></span>
             </div>
-            <div class="col-md-6">
-              <label class="form-label" for="{{ order_form.stage.id_for_label }}">Этап</label>
-              {{ order_form.stage }}
-              <span class="invalid-feedback d-block" data-field-error="stage"></span>
-            </div>
+            {% if show_executor_select %}
+              <div class="col-md-6">
+                <label class="form-label" for="{{ order_form.executor.id_for_label }}">Мастер-исполнитель</label>
+                {{ order_form.executor }}
+                <span class="invalid-feedback d-block" data-field-error="executor"></span>
+              </div>
+            {% endif %}
             <div class="col-md-6">
               <label class="form-label" for="{{ order_form.scheduled_at.id_for_label }}">Дата и время</label>
               {{ order_form.scheduled_at }}
               <span class="invalid-feedback d-block" data-field-error="scheduled_at"></span>
             </div>
             <div class="col-md-4">
-              <label class="form-label" for="{{ order_form.total_amount.id_for_label }}">Сумма, ₽</label>
+              <label class="form-label" for="{{ order_form.total_amount.id_for_label }}">Стоимость, ₽</label>
               {{ order_form.total_amount }}
               <span class="invalid-feedback d-block" data-field-error="total_amount"></span>
-            </div>
-            <div class="col-md-4">
-              <label class="form-label" for="{{ order_form.paid_amount.id_for_label }}">Оплачено, ₽</label>
-              {{ order_form.paid_amount }}
-              <span class="invalid-feedback d-block" data-field-error="paid_amount"></span>
-            </div>
-            <div class="col-md-4">
-              <label class="form-label" for="{{ order_form.payment_method.id_for_label }}">Способ оплаты</label>
-              {{ order_form.payment_method }}
-              <span class="invalid-feedback d-block" data-field-error="payment_method"></span>
             </div>
             <div class="col-12">
               <label class="form-label" for="{{ order_form.work_details.id_for_label }}">Работы и материалы</label>
@@ -405,10 +334,6 @@
             </div>
           </div>
 
-          <div class="debt-preview">
-            <span>Долг по записи:</span>
-            <strong id="order-edit-debt">0 ₽</strong>
-          </div>
           <div class="form-error" data-form-error aria-live="polite"></div>
         </div>
         <div class="modal-footer">
@@ -434,16 +359,11 @@
           <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
         </div>
         <div class="modal-body">
-          <div class="pay-debt">
-            <span>Остаток долга</span>
-            <strong id="pay-debt-value">0 ₽</strong>
+          <div class="pay-total">
+            <span>К оплате</span>
+            <strong id="pay-amount-value">0 ₽</strong>
           </div>
-
-          <div class="mb-3">
-            <label class="form-label" for="{{ payment_form.amount.id_for_label }}">Сумма к оплате, ₽</label>
-            {{ payment_form.amount }}
-            <span class="invalid-feedback d-block" data-field-error="amount"></span>
-          </div>
+          <p class="text-muted small">Заказ оплачивается полностью одним платежом.</p>
 
           <fieldset>
             <legend class="form-label">Способ оплаты</legend>
@@ -457,6 +377,22 @@
             </div>
           </fieldset>
 
+          <div class="mixed-payment-fields" id="mixed-payment-fields" aria-hidden="true">
+            <div class="row g-3">
+              <div class="col-6">
+                <label class="form-label" for="{{ payment_form.cash_amount.id_for_label }}">Наличными, ₽</label>
+                {{ payment_form.cash_amount }}
+                <span class="invalid-feedback d-block" data-field-error="cash_amount"></span>
+              </div>
+              <div class="col-6">
+                <label class="form-label" for="{{ payment_form.card_amount.id_for_label }}">Картой, ₽</label>
+                {{ payment_form.card_amount }}
+                <span class="invalid-feedback d-block" data-field-error="card_amount"></span>
+              </div>
+            </div>
+            <p class="form-text">Сумма наличных и карты должна точно совпадать с итоговой стоимостью.</p>
+          </div>
+
           <div class="form-error" data-form-error aria-live="polite"></div>
         </div>
         <div class="modal-footer">
@@ -464,6 +400,37 @@
           <button type="submit" class="btn btn-primary">Принять оплату</button>
         </div>
       </form>
+    </div>
+  </div>
+</div>
+
+{# ------------------------------ Модалка отзыва ------------------------------ #}
+<div class="modal fade" id="reviewModal" tabindex="-1" aria-labelledby="reviewModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title h5" id="reviewModalLabel">Запросить отзыв</h2>
+          <p class="modal-subtitle">Готовое сообщение клиенту <strong id="review-client-name"></strong></p>
+        </div>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+      </div>
+      <div class="modal-body">
+        <label class="form-label" for="review-message">Текст сообщения</label>
+        <textarea id="review-message" class="form-control" rows="6" readonly></textarea>
+        <div class="d-flex align-items-center gap-2 flex-wrap mt-3">
+          <button type="button" class="btn btn-outline-primary btn-sm js-copy"
+                  id="review-copy" data-copy-text="">
+            {% svg_icon "copy" 14 %} Скопировать
+          </button>
+          <a class="btn btn-success btn-sm" id="review-whatsapp" href="#"
+             target="_blank" rel="noopener">{% svg_icon "phone" 14 %} WhatsApp</a>
+        </div>
+        <p class="form-text mt-2">Ссылка на площадку отзывов задаётся в настройках профиля.</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Закрыть</button>
+      </div>
     </div>
   </div>
 </div>

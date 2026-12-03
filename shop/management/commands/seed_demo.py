@@ -126,10 +126,6 @@ class Command(BaseCommand):
             )
             return
 
-        stages = {
-            stage.name: stage
-            for stage in PipelineStage.objects.filter(owner=user)
-        }
         now = timezone.localtime()
 
         def at(days: int, hour: int, minute: int = 0):
@@ -141,23 +137,39 @@ class Command(BaseCommand):
         def make_order(
             client_name,
             service_name,
-            stage_name,
+            status,
             scheduled,
             total,
             paid,
             method,
             details,
+            executor=None,
         ):
             service = services[service_name]
+            paid_amount = Decimal(paid)
+            cash_amount = (
+                paid_amount
+                if method == Order.PAYMENT_CASH
+                else Decimal("0.00")
+            )
+            card_amount = (
+                paid_amount
+                if method == Order.PAYMENT_CARD
+                else Decimal("0.00")
+            )
             return Order.objects.create(
                 owner=user,
                 client=clients[client_name],
                 service=service,
                 service_name=service.name,
-                stage=stages[stage_name],
+                status=status,
+                executor=executor or user,
                 scheduled_at=scheduled,
                 total_amount=Decimal(total),
-                paid_amount=Decimal(paid),
+                paid_amount=paid_amount,
+                cash_amount=cash_amount,
+                card_amount=card_amount,
+                is_paid=paid_amount >= Decimal(total) and Decimal(total) > 0,
                 payment_method=method,
                 work_details=details,
             )
@@ -166,7 +178,7 @@ class Command(BaseCommand):
             make_order(
                 "Иван Петров",
                 "Замена масла и фильтров",
-                "Выполнено",
+                Order.STATUS_DONE,
                 at(-3, 14, 0),
                 "3500.00",
                 "3500.00",
@@ -177,57 +189,59 @@ class Command(BaseCommand):
             make_order(
                 "Иван Петров",
                 "Компьютерная диагностика",
-                "В работе / Изготовление",
+                Order.STATUS_IN_PROGRESS,
                 at(0, 12, 30),
                 "2500.00",
-                "1000.00",
-                Order.PAYMENT_CARD,
+                "0.00",
+                Order.PAYMENT_NONE,
                 "Ошибка P0420 — проверяем катализатор и датчик кислорода.",
             ),
             make_order(
                 "Иван Петров",
                 "Замена масла и фильтров",
-                "Выполнено",
+                Order.STATUS_DONE,
                 at(-120, 11, 0),
                 "3500.00",
-                "3000.00",
+                "3500.00",
                 Order.PAYMENT_CASH,
-                "Масло Shell Helix 5W-40, фильтр масляный. Клиент доплатит 500 ₽.",
+                "Масло Shell Helix 5W-40, фильтр масляный.",
             ),
             make_order(
                 "Анна Смирнова",
                 "Полировка кузова",
-                "Новая заявка",
+                Order.STATUS_NEW,
                 at(1, 11, 0),
                 "8000.00",
                 "0.00",
                 Order.PAYMENT_NONE,
                 "Хочет убрать мелкие царапины после парковки.",
+                executor=None,
             ),
             make_order(
                 "Анна Смирнова",
                 "Развал-схождение",
-                "Предоплата",
+                Order.STATUS_TO_PAY,
                 at(10, 12, 0),
                 "3000.00",
-                "1000.00",
-                Order.PAYMENT_CARD,
-                "Сход-развал после ремонта подвески. Предоплата 1000 ₽.",
+                "0.00",
+                Order.PAYMENT_NONE,
+                "Сход-развал после ремонта подвески. Ждём полную оплату.",
             ),
             make_order(
                 "Сергей Кузнецов",
                 "Компьютерная диагностика",
-                "Замер / Осмотр",
+                Order.STATUS_NEW,
                 at(-95, 10, 0),
                 "2500.00",
                 "0.00",
                 Order.PAYMENT_NONE,
                 "Диагностика перед покупкой автомобиля. Клиент перенёс визит.",
+                executor=None,
             ),
             make_order(
                 "Сергей Кузнецов",
                 "Шиномонтаж и балансировка",
-                "Выполнено",
+                Order.STATUS_DONE,
                 at(-95, 18, 0),
                 "4000.00",
                 "4000.00",
@@ -237,7 +251,7 @@ class Command(BaseCommand):
             make_order(
                 "Анна Смирнова",
                 "Полировка кузова",
-                "Выполнено",
+                Order.STATUS_DONE,
                 at(-100, 16, 0),
                 "2500.00",
                 "2500.00",
@@ -258,7 +272,7 @@ class Command(BaseCommand):
 
         self.stdout.write(
             self.style.SUCCESS(
-                f"Заказов создано: {len(orders)} (в работе, предоплата, выполнено, долг)"
+                f"Заказов создано: {len(orders)} (новые, в работе, к оплате, выполнено)"
             )
         )
         self.stdout.write(

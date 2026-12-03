@@ -115,6 +115,11 @@ class MasterProfile(models.Model):
         help_text="@username или ссылка на профиль.",
     )
     address = models.CharField("Адрес приёма", max_length=200, blank=True)
+    review_url = models.URLField(
+        "Ссылка для отзыва",
+        blank=True,
+        help_text="Например, карточка организации на 2ГИС или Яндекс Картах.",
+    )
     theme = models.CharField(
         "Тема публичной страницы",
         max_length=16,
@@ -365,6 +370,16 @@ class Client(models.Model):
         if len(words) == 1:
             return words[0][:2].upper()
         return (words[0][0] + words[1][0]).upper()
+
+    @property
+    def phone_href(self) -> str:
+        digits = phone_digits(self.phone)
+        return f"tel:{digits}" if digits else ""
+
+    @property
+    def whatsapp_url(self) -> str:
+        digits = phone_digits(self.phone)
+        return f"https://wa.me/{digits}" if digits else ""
 
     @property
     def short_name(self) -> str:

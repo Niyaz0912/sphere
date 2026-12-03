@@ -15,7 +15,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from core.models import Client, MasterProfile
-from .models import Order, PipelineStage, Service
+from .models import Order, Service
 
 SLOT_STEP_MINUTES = 15
 MAX_BOOKING_DAYS = 180
@@ -397,9 +397,13 @@ def create_booking(
     scheduled_at: datetime,
     client_name: str,
     phone: str,
-    stage: PipelineStage | None = None,
+    stage=None,
 ) -> tuple[Order, Slot]:
-    """Создаёт запись под блокировкой мастера и повторной проверкой слота."""
+    """Создаёт запись под блокировкой мастера и повторной проверкой слота.
+
+    ``stage`` оставлен только для совместимости со старыми вызовами:
+    новая воронка работает через ``Order.status``.
+    """
     if timezone.is_naive(scheduled_at):
         scheduled_at = timezone.make_aware(
             scheduled_at, timezone.get_current_timezone()
@@ -443,31 +447,18 @@ def create_booking(
                     owner=owner, name=client_name, phone=phone
                 )
 
-            if stage is None:
-                stage = (
-                    PipelineStage.objects.filter(owner=owner)
-                    .order_by("order", "id")
-                    .first()
-                )
-            if stage is None:
-                stage = PipelineStage.objects.create(
-                    owner=owner,
-                    name="Новая заявка",
-                    order=1,
-                    color=PipelineStage.COLOR_PRIMARY,
-                )
-
             order = Order.objects.create(
                 owner=owner,
                 client=client,
                 service=service,
                 service_name=service.name,
-                stage=stage,
+                status=Order.STATUS_NEW,
                 scheduled_at=scheduled_at,
                 duration_minutes=service.duration_minutes,
                 is_overbook=slot.is_overbook,
                 total_amount=service.price,
                 paid_amount=0,
+                is_paid=False,
                 payment_method=Order.PAYMENT_NONE,
                 work_details="",
             )

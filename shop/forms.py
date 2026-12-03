@@ -6,7 +6,9 @@ from urllib.parse import urlsplit
 from django import forms
 
 from core.forms import BootstrapFormMixin
+from core.templatetags.sfera import rub
 
+from .executors import available_executors, executor_queryset
 from .models import Order, PipelineStage, PromoOffer, Service, ServicePhoto
 
 
@@ -307,21 +309,17 @@ class OrderForm(BootstrapFormMixin, forms.ModelForm):
         fields = [
             "client",
             "service",
-            "stage",
+            "executor",
             "scheduled_at",
             "total_amount",
-            "paid_amount",
-            "payment_method",
             "work_details",
         ]
         labels = {
             "client": "Клиент",
             "service": "Услуга из прайса",
-            "stage": "Этап",
+            "executor": "Мастер-исполнитель",
             "scheduled_at": "Дата и время",
-            "total_amount": "Сумма заказа, ₽",
-            "paid_amount": "Оплачено, ₽",
-            "payment_method": "Способ оплаты",
+            "total_amount": "Стоимость услуги, ₽",
             "work_details": "Работы и материалы",
         }
         widgets = {
@@ -329,7 +327,6 @@ class OrderForm(BootstrapFormMixin, forms.ModelForm):
                 format="%Y-%m-%dT%H:%M", attrs={"type": "datetime-local"}
             ),
             "total_amount": forms.NumberInput(attrs={"step": "0.01", "min": "0"}),
-            "paid_amount": forms.NumberInput(attrs={"step": "0.01", "min": "0"}),
             "work_details": forms.Textarea(
                 attrs={
                     "rows": 3,
@@ -345,31 +342,30 @@ class OrderForm(BootstrapFormMixin, forms.ModelForm):
         if self.owner is not None:
             self.fields["client"].queryset = self.owner.clients.order_by("name")
             self.fields["service"].queryset = self.owner.services.order_by("name")
-            self.fields["stage"].queryset = self.owner.pipeline_stages.order_by(
-                "order", "id"
-            )
 
         self.fields["service"].required = False
         self.fields["service"].empty_label = "Без услуги"
+        self.fields["executor"].queryset = executor_queryset()
+        self.fields["executor"].required = False
+        self.fields["executor"].empty_label = "Не назначен"
+        if len(available_executors()) <= 1:
+            self.fields.pop("executor", None)
+        self.fields["total_amount"].required = False
         self.fields["scheduled_at"].input_formats = [
             "%Y-%m-%dT%H:%M",
             "%Y-%m-%d %H:%M",
             "%Y-%m-%dT%H:%M:%S",
         ]
-        self.fields["payment_method"].required = False
 
     def clean(self):
         cleaned = super().clean()
         total = cleaned.get("total_amount")
-        paid = cleaned.get("paid_amount")
-        if total is not None and paid is not None and paid > total:
-            self.add_error(
-                "paid_amount", "Оплата не может быть больше суммы заказа."
-            )
+        service = cleaned.get("service")
+        if total is None:
+            total = service.price if service else Decimal("0.00")
+            cleaned["total_amount"] = total
         if total is not None and total < 0:
             self.add_error("total_amount", "Сумма не может быть отрицательной.")
-        if paid is not None and paid < 0:
-            self.add_error("paid_amount", "Оплата не может быть отрицательной.")
         return cleaned
 
     def save(self, commit=True):
@@ -377,8 +373,15 @@ class OrderForm(BootstrapFormMixin, forms.ModelForm):
         if order.service_id:
             order.service_name = order.service.name
             order.duration_minutes = order.service.duration_minutes
+            if (
+                "service" in self.changed_data
+                and "total_amount" not in self.changed_data
+            ):
+                order.total_amount = order.service.price
         elif "service" in self.changed_data:
             order.service_name = ""
+        if order.total_amount is None:
+            order.total_amount = Decimal("0.00")
         if commit:
             order.save()
             self.save_m2m()
@@ -386,21 +389,61 @@ class OrderForm(BootstrapFormMixin, forms.ModelForm):
 
 
 class PaymentForm(BootstrapFormMixin, forms.Form):
-    """Быстрый приём оплаты по заказу."""
+    """Единовременная полная оплата заказа, включая комбинированную."""
 
-    amount = forms.DecimalField(
-        label="Сумма к оплате, ₽",
-        max_digits=10,
-        decimal_places=2,
-        min_value=Decimal("0.01"),
-        widget=forms.NumberInput(attrs={"step": "0.01", "min": "0.01"}),
-    )
     payment_method = forms.ChoiceField(
         label="Способ оплаты",
         choices=[
             (Order.PAYMENT_CASH, "Наличные"),
             (Order.PAYMENT_CARD, "Карта"),
+            (
+                Order.PAYMENT_MIXED,
+                "Комбинированная: наличные + карта",
+            ),
+            (Order.PAYMENT_TRANSFER, "Перевод"),
         ],
         initial=Order.PAYMENT_CASH,
         widget=forms.RadioSelect,
     )
+    cash_amount = forms.DecimalField(
+        label="Наличными, ₽",
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        widget=forms.NumberInput(
+            attrs={"step": "0.01", "min": "0", "inputmode": "decimal"}
+        ),
+    )
+    card_amount = forms.DecimalField(
+        label="Картой, ₽",
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        widget=forms.NumberInput(
+            attrs={"step": "0.01", "min": "0", "inputmode": "decimal"}
+        ),
+    )
+
+    def __init__(self, *args, total_amount=None, **kwargs):
+        self.total_amount = (
+            Decimal(str(total_amount))
+            if total_amount is not None
+            else Decimal("0.00")
+        )
+        super().__init__(*args, **kwargs)
+
+    def clean(self):
+        cleaned = super().clean()
+        method = cleaned.get("payment_method")
+        cash = cleaned.get("cash_amount") or Decimal("0.00")
+        card = cleaned.get("card_amount") or Decimal("0.00")
+
+        if method == Order.PAYMENT_MIXED and cash + card != self.total_amount:
+            self.add_error(
+                "cash_amount",
+                "Сумма наличных и карты должна быть равна "
+                f"{rub(self.total_amount)}.",
+            )
+        return cleaned

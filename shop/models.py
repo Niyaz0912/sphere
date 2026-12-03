@@ -498,12 +498,42 @@ class PromoOffer(models.Model):
 class Order(models.Model):
     """Запись клиента: сделка, визит или заказ на изготовление."""
 
+    STATUS_NEW = "new"
+    STATUS_CONFIRMED = "confirmed"
+    STATUS_IN_PROGRESS = "in_progress"
+    STATUS_TO_PAY = "to_pay"
+    STATUS_DONE = "done"
+    STATUS_CHOICES = [
+        (STATUS_NEW, "Новая заявка"),
+        (STATUS_CONFIRMED, "Подтверждено"),
+        (STATUS_IN_PROGRESS, "В работе"),
+        (STATUS_TO_PAY, "К оплате"),
+        (STATUS_DONE, "Выполнено"),
+    ]
+    STATUS_LABELS = dict(STATUS_CHOICES)
+    STATUS_COLORS = {
+        STATUS_NEW: "primary",
+        STATUS_CONFIRMED: "info",
+        STATUS_IN_PROGRESS: "warning",
+        STATUS_TO_PAY: "danger",
+        STATUS_DONE: "success",
+    }
+    STATUS_FLOW = {
+        STATUS_NEW: STATUS_CONFIRMED,
+        STATUS_CONFIRMED: STATUS_IN_PROGRESS,
+        STATUS_IN_PROGRESS: STATUS_TO_PAY,
+    }
+
     PAYMENT_CASH = "cash"
     PAYMENT_CARD = "card"
+    PAYMENT_MIXED = "mixed"
+    PAYMENT_TRANSFER = "transfer"
     PAYMENT_NONE = "none"
     PAYMENT_CHOICES = [
         (PAYMENT_CASH, "Наличные"),
         (PAYMENT_CARD, "Карта"),
+        (PAYMENT_MIXED, "Комбинированная: наличные + карта"),
+        (PAYMENT_TRANSFER, "Перевод"),
         (PAYMENT_NONE, "Без оплаты"),
     ]
 
@@ -512,6 +542,15 @@ class Order(models.Model):
         verbose_name="Мастер",
         on_delete=models.CASCADE,
         related_name="orders",
+    )
+    executor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="Исполнитель",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="assigned_orders",
+        help_text="Мастер или сотрудник, который выполняет заказ.",
     )
     client = models.ForeignKey(
         "core.Client",
@@ -530,9 +569,18 @@ class Order(models.Model):
     service_name = models.CharField("Услуга (снимок)", max_length=160, blank=True)
     stage = models.ForeignKey(
         PipelineStage,
-        verbose_name="Этап",
+        verbose_name="Этап (устаревшее)",
         on_delete=models.RESTRICT,
+        null=True,
+        blank=True,
         related_name="orders",
+    )
+    status = models.CharField(
+        "Статус",
+        max_length=16,
+        choices=STATUS_CHOICES,
+        default=STATUS_NEW,
+        db_index=True,
     )
     scheduled_at = models.DateTimeField("Дата и время визита")
     duration_minutes = models.PositiveIntegerField(
@@ -552,9 +600,22 @@ class Order(models.Model):
     paid_amount = models.DecimalField(
         "Оплачено", max_digits=10, decimal_places=2, default=Decimal("0.00")
     )
+    is_paid = models.BooleanField("Оплачен полностью", default=False)
+    cash_amount = models.DecimalField(
+        "Наличными, ₽",
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    card_amount = models.DecimalField(
+        "Картой, ₽",
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
     payment_method = models.CharField(
         "Способ оплаты",
-        max_length=8,
+        max_length=10,
         choices=PAYMENT_CHOICES,
         default=PAYMENT_NONE,
     )
@@ -572,6 +633,7 @@ class Order(models.Model):
         ordering = ["scheduled_at", "id"]
         indexes = [
             models.Index(fields=["owner", "stage"]),
+            models.Index(fields=["owner", "status"]),
             models.Index(fields=["owner", "scheduled_at"]),
         ]
 
@@ -608,16 +670,76 @@ class Order(models.Model):
         return bool(self.service_id and self.service and self.service.is_express)
 
     @property
-    def debt_amount(self) -> Decimal:
-        return max(self.total_amount - self.paid_amount, Decimal("0.00"))
-
-    @property
-    def is_paid(self) -> bool:
-        return self.debt_amount <= 0
-
-    @property
     def is_overdue(self) -> bool:
-        return self.debt_amount > 0 and self.scheduled_at < timezone.now()
+        return (
+            self.status == self.STATUS_TO_PAY
+            and self.scheduled_at < timezone.now()
+        )
+
+    @property
+    def status_label(self) -> str:
+        return self.get_status_display()
+
+    @property
+    def status_color(self) -> str:
+        return self.STATUS_COLORS.get(self.status, "secondary")
+
+    @property
+    def next_status(self):
+        return self.STATUS_FLOW.get(self.status)
+
+    @property
+    def next_status_label(self) -> str:
+        next_status = self.next_status
+        return self.STATUS_LABELS.get(next_status, "")
+
+    @property
+    def next_status_action(self) -> str:
+        return {
+            self.STATUS_NEW: "Подтвердить",
+            self.STATUS_CONFIRMED: "В работу",
+            self.STATUS_IN_PROGRESS: "Завершить работу",
+        }.get(self.status, "")
+
+    @property
+    def is_done(self) -> bool:
+        return self.status == self.STATUS_DONE
+
+    @property
+    def can_pay(self) -> bool:
+        return self.status == self.STATUS_TO_PAY and not self.is_paid
+
+    @property
+    def executor_name(self) -> str:
+        if not self.executor_id:
+            return ""
+        profile = getattr(self.executor, "master_profile", None)
+        return (
+            profile.display_name
+            if profile is not None
+            else self.executor.get_username()
+        )
+
+    @property
+    def review_message(self) -> str:
+        profile = getattr(self.owner, "master_profile", None)
+        business_name = (
+            profile.display_name if profile is not None else self.owner.get_username()
+        )
+        review_url = (
+            (profile.review_url or "").strip() if profile is not None else ""
+        )
+        lines = [
+            f"Здравствуйте, {self.client.name}!",
+            f"Спасибо, что выбрали «{business_name}».",
+        ]
+        if self.service_name:
+            lines.append(f"Надеемся, вам понравилась услуга «{self.service_name}».")
+        if review_url:
+            lines.append(f"Будем очень благодарны за отзыв: {review_url}")
+        else:
+            lines.append("Будем очень благодарны за отзыв о нашей работе.")
+        return "\n".join(lines)
 
     @property
     def cost_amount(self) -> Decimal:
@@ -632,7 +754,7 @@ class Order(models.Model):
         return self.get_payment_method_display()
 
     def next_stage(self):
-        """Следующий этап воронки этого мастера или None."""
+        """Следующий этап воронки этого мастера или None (legacy)."""
         stages = list(
             PipelineStage.objects.filter(owner_id=self.owner_id).order_by("order", "id")
         )

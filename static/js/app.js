@@ -19,11 +19,24 @@
     return document.getElementById(id);
   }
 
-  function formatMoney(value) {
-    var number = Number(value);
-    if (!Number.isFinite(number)) {
-      number = 0;
+  function parseAmount(value) {
+    if (value === null || value === undefined) {
+      return 0;
     }
+    var normalized = String(value).replace(/\s/g, "").replace(",", ".");
+    var number = Number(normalized);
+    return Number.isFinite(number) ? number : 0;
+  }
+
+  function decimalInput(value) {
+    if (value === null || value === undefined || value === "") {
+      return "";
+    }
+    return parseAmount(value).toFixed(2);
+  }
+
+  function formatMoney(value) {
+    var number = parseAmount(value);
     return money.format(number) + " ₽";
   }
 
@@ -201,17 +214,6 @@
   /* Модальные окна                                                          */
   /* ---------------------------------------------------------------------- */
 
-  function updateOrderDebt() {
-    var total = Number((byId("id_total_amount") || {}).value || 0);
-    var paid = Number((byId("id_paid_amount") || {}).value || 0);
-    var debt = Math.max(total - paid, 0);
-    var node = byId("order-edit-debt");
-    if (node) {
-      node.textContent = formatMoney(debt);
-      node.classList.toggle("is-debt", debt > 0);
-    }
-  }
-
   function fillOrderModal(button) {
     var form = byId("order-edit-form");
     if (!form) {
@@ -223,11 +225,9 @@
     var values = {
       id_client: button.getAttribute("data-client-id"),
       id_service: button.getAttribute("data-service-id"),
-      id_stage: button.getAttribute("data-stage-id"),
+      id_executor: button.getAttribute("data-executor-id"),
       id_scheduled_at: button.getAttribute("data-scheduled"),
       id_total_amount: button.getAttribute("data-total"),
-      id_paid_amount: button.getAttribute("data-paid"),
-      id_payment_method: button.getAttribute("data-payment"),
       id_work_details: button.getAttribute("data-details")
     };
 
@@ -245,7 +245,74 @@
         "Запись #" + (button.getAttribute("data-order-id") || "") +
         " · " + (button.getAttribute("data-client-name") || "клиент");
     }
-    updateOrderDebt();
+  }
+
+  function currentPaymentMethod() {
+    var form = byId("pay-form");
+    var checked = form
+      ? form.querySelector('input[name="payment_method"]:checked')
+      : null;
+    return checked ? checked.value : "cash";
+  }
+
+  function payTotalAmount() {
+    var form = byId("pay-form");
+    return parseAmount((form && form.dataset.totalAmount) || 0);
+  }
+
+  function syncMixedPaymentFields() {
+    var form = byId("pay-form");
+    var mixedFields = byId("mixed-payment-fields");
+    var cashInput = byId("id_cash_amount");
+    var cardInput = byId("id_card_amount");
+    if (!form || !mixedFields) {
+      return;
+    }
+    var isMixed = currentPaymentMethod() === "mixed";
+    mixedFields.classList.toggle("is-visible", isMixed);
+    mixedFields.setAttribute("aria-hidden", isMixed ? "false" : "true");
+
+    if (isMixed) {
+      if (
+        cashInput &&
+        cardInput &&
+        !cashInput.value &&
+        !cardInput.value
+      ) {
+        cashInput.value = payTotalAmount().toFixed(2);
+        cardInput.value = "0.00";
+      }
+    } else {
+      if (cashInput) {
+        cashInput.value = "";
+      }
+      if (cardInput) {
+        cardInput.value = "";
+      }
+    }
+  }
+
+  function recalcMixedPayment(source) {
+    if (currentPaymentMethod() !== "mixed") {
+      return;
+    }
+    var cashInput = byId("id_cash_amount");
+    var cardInput = byId("id_card_amount");
+    if (!cashInput || !cardInput) {
+      return;
+    }
+    var total = payTotalAmount();
+    var value = parseAmount(
+      source === "cash" ? cashInput.value : cardInput.value
+    );
+    if (value < 0) {
+      value = 0;
+    }
+    if (source === "cash") {
+      cardInput.value = Math.max(total - value, 0).toFixed(2);
+    } else {
+      cashInput.value = Math.max(total - value, 0).toFixed(2);
+    }
   }
 
   function fillPayModal(button) {
@@ -256,29 +323,88 @@
     form.action = button.getAttribute("data-pay-url") || "";
     clearErrors(form);
 
-    var debt = Number(button.getAttribute("data-debt") || 0);
+    var amount = parseAmount(
+      button.getAttribute("data-amount") ||
+        button.getAttribute("data-total") ||
+        0
+    );
+    form.dataset.totalAmount = amount.toFixed(2);
+
     var label = byId("pay-order-label");
     if (label) {
       label.textContent = button.getAttribute("data-order-label") || "";
     }
-    var debtNode = byId("pay-debt-value");
-    if (debtNode) {
-      debtNode.textContent = formatMoney(debt);
-    }
-
-    var amount = byId("id_amount");
-    if (amount) {
-      amount.value = debt > 0 ? debt.toFixed(2) : "";
-      amount.max = debt > 0 ? String(debt) : "";
+    var amountNode = byId("pay-amount-value");
+    if (amountNode) {
+      amountNode.textContent = formatMoney(amount);
     }
 
     var method = button.getAttribute("data-payment") || "cash";
-    if (method !== "card") {
+    if (["cash", "card", "mixed", "transfer"].indexOf(method) === -1) {
       method = "cash";
     }
-    form.querySelectorAll('input[name="payment_method"]').forEach(function (radio) {
-      radio.checked = radio.value === method;
-    });
+    var cashInput = byId("id_cash_amount");
+    var cardInput = byId("id_card_amount");
+    if (cashInput) {
+      cashInput.value = "";
+    }
+    if (cardInput) {
+      cardInput.value = "";
+    }
+    if (method === "mixed") {
+      var cash = parseAmount(button.getAttribute("data-cash-amount"));
+      var card = parseAmount(button.getAttribute("data-card-amount"));
+      if (cash === 0 && card === 0 && amount > 0) {
+        cash = amount;
+        card = 0;
+      }
+      if (cashInput) {
+        cashInput.value = cash.toFixed(2);
+      }
+      if (cardInput) {
+        cardInput.value = card.toFixed(2);
+      }
+    }
+
+    form
+      .querySelectorAll('input[name="payment_method"]')
+      .forEach(function (radio) {
+        radio.checked = radio.value === method;
+      });
+    syncMixedPaymentFields();
+  }
+
+  function fillReviewModal(button) {
+    var modal = byId("reviewModal");
+    if (!modal) {
+      return;
+    }
+    var message = button.getAttribute("data-review-message") || "";
+    var clientName = button.getAttribute("data-review-name") || "";
+    var phone = (button.getAttribute("data-review-phone") || "").replace(/\D/g, "");
+
+    var nameNode = byId("review-client-name");
+    if (nameNode) {
+      nameNode.textContent = clientName;
+    }
+    var textarea = byId("review-message");
+    if (textarea) {
+      textarea.value = message;
+    }
+    var copyButton = byId("review-copy");
+    if (copyButton) {
+      copyButton.setAttribute("data-copy-text", message);
+    }
+    var whatsapp = byId("review-whatsapp");
+    if (whatsapp) {
+      if (phone) {
+        whatsapp.href =
+          "https://wa.me/" + phone + "?text=" + encodeURIComponent(message);
+        whatsapp.hidden = false;
+      } else {
+        whatsapp.hidden = true;
+      }
+    }
   }
 
   function resetServiceModal() {
@@ -328,12 +454,18 @@
       idInput.value = button.getAttribute("data-service-id") || "";
     }
     byId("id_name").value = button.getAttribute("data-service-name") || "";
-    byId("id_price").value = button.getAttribute("data-service-price") || "";
+    byId("id_price").value = decimalInput(
+      button.getAttribute("data-service-price")
+    );
     var oldPrice = byId("id_old_price");
     if (oldPrice) {
-      oldPrice.value = button.getAttribute("data-service-old-price") || "";
+      oldPrice.value = decimalInput(
+        button.getAttribute("data-service-old-price")
+      );
     }
-    byId("id_cost_price").value = button.getAttribute("data-service-cost") || "";
+    byId("id_cost_price").value = decimalInput(
+      button.getAttribute("data-service-cost")
+    );
     byId("id_duration_minutes").value = button.getAttribute("data-service-duration") || "60";
     var express = byId("id_is_express");
     if (express) {
@@ -1148,12 +1280,32 @@
         }
       });
       payModal.addEventListener("shown.bs.modal", function () {
-        var amount = byId("id_amount");
-        if (amount) {
-          amount.focus();
-          amount.select();
+        var method = payModal.querySelector('input[name="payment_method"]');
+        if (method) {
+          method.focus();
         }
       });
+
+      var payForm = byId("pay-form");
+      if (payForm) {
+        payForm
+          .querySelectorAll('input[name="payment_method"]')
+          .forEach(function (radio) {
+            radio.addEventListener("change", syncMixedPaymentFields);
+          });
+        var cashInput = byId("id_cash_amount");
+        if (cashInput) {
+          cashInput.addEventListener("input", function () {
+            recalcMixedPayment("cash");
+          });
+        }
+        var cardInput = byId("id_card_amount");
+        if (cardInput) {
+          cardInput.addEventListener("input", function () {
+            recalcMixedPayment("card");
+          });
+        }
+      }
     }
 
     // Модалка услуги.
@@ -1249,12 +1401,29 @@
       });
     }
 
-    // Долг в модалке записи.
-    ["id_total_amount", "id_paid_amount"].forEach(function (id) {
-      var input = byId(id);
-      if (input) {
-        input.addEventListener("input", updateOrderDebt);
-      }
+    // Модалка запроса отзыва.
+    var reviewModal = byId("reviewModal");
+    if (reviewModal) {
+      reviewModal.addEventListener("show.bs.modal", function (event) {
+        if (event.relatedTarget) {
+          fillReviewModal(event.relatedTarget);
+        }
+      });
+    }
+
+    // Назначение мастера-исполнителя прямо из карточки.
+    document.querySelectorAll(".executor-form select[name='executor']").forEach(function (select) {
+      select.addEventListener("change", function () {
+        var form = select.closest("form");
+        if (!form) {
+          return;
+        }
+        if (typeof form.requestSubmit === "function") {
+          form.requestSubmit();
+        } else {
+          form.submit();
+        }
+      });
     });
 
     // Универсальные AJAX-формы.
@@ -1473,7 +1642,7 @@
           var option = serviceSelect.options[serviceSelect.selectedIndex];
           var price = option ? option.getAttribute("data-price") : "";
           if (price !== null && price !== "") {
-            totalField.value = Number(price).toFixed(2);
+            totalField.value = parseAmount(price).toFixed(2);
           }
         });
       }
