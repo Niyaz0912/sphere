@@ -2,31 +2,164 @@
 {% load sfera %}
 {% block title %}Рабочий стол — Сфера{% endblock %}
 
-{% block content %}
-<div class="page-head page-head--dashboard">
-  <div>
-    <p class="eyebrow">Рабочий стол · {{ today|date:"d.m.Y" }}</p>
-    <h1>{{ profile.display_name }}</h1>
-    <p class="page-sub">Записи, оплаты и воронка — в одном месте.</p>
-  </div>
-  <div class="page-head__actions">
-    <a class="btn btn-outline-secondary" href="{{ profile.get_absolute_url }}">
-      {% svg_icon "external" 16 %} Моя страница
+{% block header_title %}
+  {% if view_mode == 'list' %}Заказы{% elif view_mode == 'calendar' %}Календарь{% else %}Рабочий стол{% endif %}
+{% endblock %}
+
+{% block header_actions %}
+<div class="topbar-controls">
+  <div class="view-switch view-switch--topbar" role="tablist" aria-label="Режим отображения">
+    <a class="view-switch__btn {% if view_mode == 'kanban' %}is-active{% endif %}"
+       href="?view=kanban&amp;filter={{ filter_key }}" role="tab"
+       aria-selected="{% if view_mode == 'kanban' %}true{% else %}false{% endif %}"
+       data-view-switch="kanban" data-view-title="Рабочий стол">
+      {% svg_icon "dashboard" 15 %} Воронка
     </a>
-    {% if has_services %}
-      <a class="btn btn-primary" href="{% url 'shop:order_create' %}">
-        {% svg_icon "plus" 16 %} Создать запись
+    <a class="view-switch__btn {% if view_mode == 'list' %}is-active{% endif %}"
+       href="?view=list&amp;filter={{ filter_key }}" role="tab"
+       aria-selected="{% if view_mode == 'list' %}true{% else %}false{% endif %}"
+       data-view-switch="list" data-view-title="Заказы">
+      {% svg_icon "list" 15 %} Список
+    </a>
+    <a class="view-switch__btn {% if view_mode == 'calendar' %}is-active{% endif %}"
+       href="?view=calendar&amp;scale={{ calendar_scale }}&amp;date={{ selected_date|date:'Y-m-d' }}" role="tab"
+       aria-selected="{% if view_mode == 'calendar' %}true{% else %}false{% endif %}"
+       data-view-switch="calendar" data-view-title="Календарь">
+      {% svg_icon "calendar" 15 %} Календарь
+    </a>
+  </div>
+
+  <div class="topbar-calendar" id="calendar-controls" {% if view_mode != 'calendar' %}hidden{% endif %}>
+    <div class="calendar-scales" role="tablist" aria-label="Масштаб календаря">
+      <a class="calendar-scale__btn {% if calendar_scale == 'month' %}is-active{% endif %}"
+         href="?view=calendar&amp;scale=month&amp;date={{ selected_date|date:'Y-m-d' }}"
+         role="tab" data-calendar-scale="month"
+         aria-selected="{% if calendar_scale == 'month' %}true{% else %}false{% endif %}">Месяц</a>
+      <a class="calendar-scale__btn {% if calendar_scale == 'week' %}is-active{% endif %}"
+         href="?view=calendar&amp;scale=week&amp;date={{ selected_date|date:'Y-m-d' }}"
+         role="tab" data-calendar-scale="week"
+         aria-selected="{% if calendar_scale == 'week' %}true{% else %}false{% endif %}">Неделя</a>
+      <a class="calendar-scale__btn {% if calendar_scale == 'day' %}is-active{% endif %}"
+         href="?view=calendar&amp;scale=day&amp;date={{ selected_date|date:'Y-m-d' }}"
+         role="tab" data-calendar-scale="day"
+         aria-selected="{% if calendar_scale == 'day' %}true{% else %}false{% endif %}">День</a>
+    </div>
+
+    {% with nav=calendar_nav.month %}
+      <div class="calendar-nav" data-calendar-nav="month" {% if calendar_scale != 'month' %}hidden{% endif %}>
+        <a class="btn btn-icon btn-sm" href="?view=calendar&amp;scale=month&amp;date={{ nav.prev|date:'Y-m-d' }}"
+           aria-label="Предыдущий месяц">{% svg_icon "chevron-left" 15 %}</a>
+        <form method="get" class="calendar-date">
+          <input type="hidden" name="view" value="calendar">
+          <input type="hidden" name="scale" value="month">
+          <input type="date" name="date" value="{{ selected_date|date:'Y-m-d' }}"
+                 class="form-control form-control-sm" data-calendar-date
+                 aria-label="Выбрать дату">
+        </form>
+        <a class="btn btn-icon btn-sm" href="?view=calendar&amp;scale=month&amp;date={{ nav.next|date:'Y-m-d' }}"
+           aria-label="Следующий месяц">{% svg_icon "chevron-right" 15 %}</a>
+        <a class="btn btn-outline-secondary btn-sm"
+           href="?view=calendar&amp;scale=month&amp;date={{ nav.today|date:'Y-m-d' }}">Сегодня</a>
+      </div>
+    {% endwith %}
+
+    {% with nav=calendar_nav.week %}
+      <div class="calendar-nav" data-calendar-nav="week" {% if calendar_scale != 'week' %}hidden{% endif %}>
+        <a class="btn btn-icon btn-sm" href="?view=calendar&amp;scale=week&amp;date={{ nav.prev|date:'Y-m-d' }}"
+           aria-label="Предыдущая неделя">{% svg_icon "chevron-left" 15 %}</a>
+        <form method="get" class="calendar-date">
+          <input type="hidden" name="view" value="calendar">
+          <input type="hidden" name="scale" value="week">
+          <input type="date" name="date" value="{{ selected_date|date:'Y-m-d' }}"
+                 class="form-control form-control-sm" data-calendar-date
+                 aria-label="Выбрать дату">
+        </form>
+        <a class="btn btn-icon btn-sm" href="?view=calendar&amp;scale=week&amp;date={{ nav.next|date:'Y-m-d' }}"
+           aria-label="Следующая неделя">{% svg_icon "chevron-right" 15 %}</a>
+        <a class="btn btn-outline-secondary btn-sm"
+           href="?view=calendar&amp;scale=week&amp;date={{ nav.today|date:'Y-m-d' }}">Сегодня</a>
+      </div>
+    {% endwith %}
+
+    {% with nav=calendar_nav.day %}
+      <div class="calendar-nav" data-calendar-nav="day" {% if calendar_scale != 'day' %}hidden{% endif %}>
+        <a class="btn btn-icon btn-sm" href="?view=calendar&amp;scale=day&amp;date={{ nav.prev|date:'Y-m-d' }}"
+           aria-label="Предыдущий день">{% svg_icon "chevron-left" 15 %}</a>
+        <form method="get" class="calendar-date">
+          <input type="hidden" name="view" value="calendar">
+          <input type="hidden" name="scale" value="day">
+          <input type="date" name="date" value="{{ selected_date|date:'Y-m-d' }}"
+                 class="form-control form-control-sm" data-calendar-date
+                 aria-label="Выбрать дату">
+        </form>
+        <a class="btn btn-icon btn-sm" href="?view=calendar&amp;scale=day&amp;date={{ nav.next|date:'Y-m-d' }}"
+           aria-label="Следующий день">{% svg_icon "chevron-right" 15 %}</a>
+        <a class="btn btn-outline-secondary btn-sm"
+           href="?view=calendar&amp;scale=day&amp;date={{ nav.today|date:'Y-m-d' }}">Сегодня</a>
+      </div>
+    {% endwith %}
+  </div>
+
+  {% if has_services %}
+    <a class="btn btn-primary btn-sm topbar-create" href="{% url 'shop:order_create' %}">
+      {% svg_icon "plus" 15 %} Создать запись
+    </a>
+  {% else %}
+    <a class="btn btn-primary btn-sm topbar-create" href="{% url 'shop:services' %}">
+      {% svg_icon "tools" 15 %} Сначала добавьте услуги
+    </a>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block sidebar_extra %}
+<div class="app-sidebar__dashboard">
+  <section class="sidebar-card sidebar-next" aria-labelledby="sidebar-next-title">
+    <div class="sidebar-card__head">
+      <h2 id="sidebar-next-title">Ближайший клиент</h2>
+    </div>
+    {% if next_visit %}
+      <a class="sidebar-next__name" href="{% url 'core:client_detail' next_visit.client_id %}">
+        {{ next_visit.client.name }}
       </a>
+      <p class="sidebar-next__meta">
+        {{ next_visit.scheduled_at|date:"d.m · H:i" }} · {{ next_visit.service_name|default:"Без услуги" }}
+      </p>
+      <div class="sidebar-next__actions">
+        <a class="btn btn-outline-primary btn-sm" href="{{ next_visit.client.phone_href }}">
+          {% svg_icon "phone" 13 %} Позвонить
+        </a>
+        {% if next_visit.client.whatsapp_url %}
+          <a class="btn btn-outline-secondary btn-sm" href="{{ next_visit.client.whatsapp_url }}"
+             target="_blank" rel="noopener">WhatsApp</a>
+        {% endif %}
+      </div>
     {% else %}
-      <a class="btn btn-primary" href="{% url 'shop:services' %}">
-        {% svg_icon "tools" 16 %} Сначала добавьте услуги
-      </a>
+      <p class="sidebar-next__empty">Пока нет предстоящих визитов.</p>
+    {% endif %}
+  </section>
+
+  <div class="sidebar-force">
+    {% if closed_day %}
+      <form method="post" action="{% url 'shop:day_reopen' %}">
+        {% csrf_token %}
+        <input type="hidden" name="date" value="{{ selected_date|date:'Y-m-d' }}">
+        <input type="hidden" name="next" value="{{ request.get_full_path }}">
+        <button class="btn btn-outline-success w-100" type="submit">
+          {% svg_icon "calendar" 15 %} Открыть день обратно
+        </button>
+      </form>
+    {% else %}
+      <button type="button" class="btn btn-outline-danger w-100"
+              data-bs-toggle="modal" data-bs-target="#forceMajeureModal">
+        {% svg_icon "calendar" 15 %} Форс-мажор / Закрыть день
+      </button>
     {% endif %}
   </div>
 </div>
+{% endblock %}
 
-{% include "partials/public_link_card.html" %}
-
+{% block content %}
 {% if not has_services %}
   <div class="onboarding-banner" role="status">
     <span class="onboarding-banner__icon">{% svg_icon "sparkles" 20 %}</span>
@@ -38,30 +171,28 @@
   </div>
 {% endif %}
 
-<div class="metrics metrics--4">
-  <article class="metric-card">
-    <span class="metric-label">Активные записи</span>
-    <span class="metric-value">{{ stats.active }}</span>
-    <span class="metric-note">в работе и ожидают действий</span>
-  </article>
-  <article class="metric-card">
-    <span class="metric-label">Сегодня</span>
-    <span class="metric-value">{{ stats.today }}</span>
-    <span class="metric-note">{{ stats.today|ru_plural:"визит,визита,визитов" }} по расписанию</span>
-  </article>
-  <article class="metric-card">
-    <span class="metric-label">К оплате</span>
-    <span class="metric-value">{{ stats.to_pay_count }}</span>
-    <span class="metric-note">{{ stats.to_pay_total|rub }} к получению</span>
-  </article>
-  <article class="metric-card metric-card--accent">
-    <span class="metric-label">Оплачено за месяц</span>
-    <span class="metric-value">{{ stats.paid_month|rub }}</span>
-    <span class="metric-note">по выполненным заказам</span>
-  </article>
-</div>
+<div id="dashboard-summary" {% if view_mode == 'calendar' %}hidden{% endif %}>
+  <div class="stats-strip" aria-label="Краткая статистика">
+    <div class="stats-strip__item">
+      <span>Активные</span>
+      <strong>{{ stats.active }}</strong>
+    </div>
+    <div class="stats-strip__item">
+      <span>Сегодня</span>
+      <strong>{{ stats.today }}</strong>
+    </div>
+    <div class="stats-strip__item">
+      <span>К оплате</span>
+      <strong>{{ stats.to_pay_count }}</strong>
+      <em>{{ stats.to_pay_total|rub }}</em>
+    </div>
+    <div class="stats-strip__item stats-strip__item--accent">
+      <span>Оплачено за месяц</span>
+      <strong>{{ stats.paid_month|rub }}</strong>
+    </div>
+  </div>
 
-{% if suggestions %}
+  {% if suggestions %}
   <section class="assistant" aria-labelledby="assistant-title">
     <div class="assistant__head">
       <span class="assistant__icon">{% svg_icon "sparkles" 19 %}</span>
@@ -115,24 +246,11 @@
       <span class="assistant__count assistant__count--ok">{% svg_icon "check" 14 %}</span>
     </div>
   </section>
-{% endif %}
+  {% endif %}
+</div>
 
-<div class="board-toolbar">
-  <div class="view-switch" role="tablist" aria-label="Режим отображения">
-    <a class="view-switch__btn {% if view_mode == 'kanban' %}is-active{% endif %}"
-       href="?view=kanban&amp;filter={{ filter_key }}" role="tab"
-       aria-selected="{% if view_mode == 'kanban' %}true{% else %}false{% endif %}"
-       data-view-switch="kanban">
-      {% svg_icon "dashboard" 15 %} Воронка
-    </a>
-    <a class="view-switch__btn {% if view_mode == 'list' %}is-active{% endif %}"
-       href="?view=list&amp;filter={{ filter_key }}" role="tab"
-       aria-selected="{% if view_mode == 'list' %}true{% else %}false{% endif %}"
-       data-view-switch="list">
-      {% svg_icon "list" 15 %} Список / Расписание
-    </a>
-  </div>
-
+<div class="board-toolbar {% if view_mode != 'list' %}board-toolbar--empty{% endif %}"
+     id="board-toolbar" {% if view_mode == 'calendar' %}hidden{% endif %}>
   <div class="list-filters" id="list-filters" {% if view_mode != 'list' %}hidden{% endif %}>
     {% for value, label in list_filters %}
       <a class="filter-chip {% if filter_key == value %}is-active{% endif %}"
@@ -169,7 +287,7 @@
             <p class="order-card__date">{% svg_icon "calendar" 14 %} {{ order.scheduled_at|date:"d.m.Y · H:i" }}</p>
             <p class="order-card__amount">{{ order.total_amount|rub }}</p>
 
-            {% if order.executor %}
+            {% if show_executor_select %}
               <p class="order-card__executor">{% svg_icon "user" 14 %} {{ order.executor_name }}</p>
             {% endif %}
 
@@ -178,11 +296,11 @@
                 <form method="post" action="{% url 'shop:order_executor' order.pk %}"
                       class="executor-form" data-ajax-form="order-executor">
                   {% csrf_token %}
-                  <label class="visually-hidden" for="executor-{{ order.pk }}">Мастер-исполнитель</label>
+                  <label class="visually-hidden" for="executor-{{ order.pk }}">Исполнитель</label>
                   <select class="form-select form-select-sm" id="executor-{{ order.pk }}" name="executor">
-                    <option value="">Не назначен</option>
                     {% for employee in executors %}
-                      <option value="{{ employee.id }}" {% if order.executor_id == employee.id %}selected{% endif %}>
+                      <option value="{{ employee.id }}"
+                        {% if employee.is_owner and not order.executor_id %}selected{% elif employee.id and order.executor_id|stringformat:"s" == employee.id|stringformat:"s" %}selected{% endif %}>
                         {{ employee.name }}
                       </option>
                     {% endfor %}
@@ -248,7 +366,7 @@
               {{ order.service_name|default:"Без услуги" }}
             </td>
             <td data-label="Исполнитель">
-              {{ order.executor_name|default:"—" }}
+              {% if show_executor_select %}{{ order.executor_name }}{% else %}—{% endif %}
             </td>
             <td data-label="Статус">
               <span class="badge text-bg-{{ order.status_color }}">{{ order.status_label }}</span>
@@ -285,6 +403,74 @@
   </div>
 </section>
 
+<section class="calendar-view" id="calendar-view" aria-label="Календарь"
+         {% if view_mode != 'calendar' %}hidden{% endif %}>
+  <div class="calendar-pane" id="calendar-month-view" {% if calendar_scale != 'month' %}hidden{% endif %}>
+    <div class="calendar-month">
+      <div class="calendar-month__head">
+        <strong class="calendar-month__title">{{ calendar_month.month_start|date:"F Y" }}</strong>
+        <div class="calendar-legend" aria-label="Загрузка дней">
+          <span><i class="cal-dot cal-dot--free"></i>Свободно</span>
+          <span><i class="cal-dot cal-dot--partial"></i>Частично</span>
+          <span><i class="cal-dot cal-dot--full"></i>Занято</span>
+          <span><i class="cal-dot cal-dot--blocked"></i>Закрыто</span>
+          <span><i class="cal-dot cal-dot--off"></i>Выходной</span>
+        </div>
+      </div>
+      <div class="calendar-weekdays" aria-hidden="true">
+        {% for weekday in calendar_month.weekdays %}<span>{{ weekday }}</span>{% endfor %}
+      </div>
+      <div class="calendar-month__grid">
+        {% for week in calendar_month.weeks %}
+          {% for day in week %}
+            <div class="cal-day cal-day--{{ day.load }} {% if not day.in_month %}is-muted{% endif %} {% if day.is_today %}is-today{% endif %} {% if day.is_selected %}is-selected{% endif %}">
+              <a class="cal-day__open" href="{{ day.day_url }}"
+                 aria-label="{{ day.date|date:'d.m.Y' }} · {{ day.load_label }}{% if day.count %} · {{ day.count }} записей{% endif %}">
+                <span class="cal-day__num">{{ day.day }}</span>
+                <span class="cal-day__load">{{ day.load_label }}</span>
+                <span class="cal-day__meta">
+                  {{ day.count|ru_plural:"запись,записи,записей" }}{% if day.total %} · {{ day.total|rub }}{% endif %}
+                </span>
+              </a>
+              {% if day.show_book %}
+                <a class="cal-day__plus" href="{{ day.book_url }}"
+                   title="Создать запись на {{ day.date|date:'d.m.Y' }}"
+                   aria-label="Создать запись на {{ day.date|date:'d.m.Y' }}">+</a>
+              {% endif %}
+            </div>
+          {% endfor %}
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+
+  <div class="calendar-pane" id="calendar-week-view" {% if calendar_scale != 'week' %}hidden{% endif %}>
+    {% if calendar_week %}
+      {% include "partials/calendar_timeline.html" with timeline=calendar_week %}
+    {% else %}
+      <div class="calendar-empty">
+        <h2>Нет рабочих дней</h2>
+        <p>На этой неделе по графику нет приёма.</p>
+        <a class="btn btn-outline-primary btn-sm"
+           href="?view=calendar&amp;scale=month&amp;date={{ selected_date|date:'Y-m-d' }}">Открыть месяц</a>
+      </div>
+    {% endif %}
+  </div>
+
+  <div class="calendar-pane" id="calendar-day-view" {% if calendar_scale != 'day' %}hidden{% endif %}>
+    {% if calendar_day %}
+      {% include "partials/calendar_timeline.html" with timeline=calendar_day %}
+    {% else %}
+      <div class="calendar-empty">
+        <h2>Выходной день</h2>
+        <p>По графику в этот день приёма нет. Выберите рабочий день в календаре.</p>
+        <a class="btn btn-outline-primary btn-sm"
+           href="?view=calendar&amp;scale=month&amp;date={{ selected_date|date:'Y-m-d' }}">Открыть месяц</a>
+      </div>
+    {% endif %}
+  </div>
+</section>
+
 {# ------------------------------ Модалка записи ------------------------------ #}
 <div class="modal fade" id="orderModal" tabindex="-1" aria-labelledby="orderModalLabel" aria-hidden="true">
   <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
@@ -312,7 +498,7 @@
             </div>
             {% if show_executor_select %}
               <div class="col-md-6">
-                <label class="form-label" for="{{ order_form.executor.id_for_label }}">Мастер-исполнитель</label>
+                <label class="form-label" for="{{ order_form.executor.id_for_label }}">Исполнитель</label>
                 {{ order_form.executor }}
                 <span class="invalid-feedback d-block" data-field-error="executor"></span>
               </div>
@@ -430,6 +616,99 @@
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Закрыть</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+{# --------------------------- Форс-мажор / закрытие дня --------------------------- #}
+<div class="modal fade" id="forceMajeureModal" tabindex="-1" aria-labelledby="forceMajeureLabel" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+    <div class="modal-content">
+      <form id="day-close-form" method="post" action="{% url 'shop:day_close' %}">
+        {% csrf_token %}
+        <input type="hidden" name="date" value="{{ selected_date|date:'Y-m-d' }}">
+        <input type="hidden" name="next" value="{{ request.get_full_path }}">
+      </form>
+
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title h5" id="forceMajeureLabel">Форс-мажор / Закрыть день</h2>
+          <p class="modal-subtitle">{{ selected_date|date:"d.m.Y" }} · день исчезнет из онлайн-записи</p>
+        </div>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+      </div>
+
+      <div class="modal-body">
+        <div class="alert alert-warning mb-3" role="alert">
+          После закрытия дата станет недоступна для новых записей. Уже созданные
+          активные заявки нужно отменить или перенести.
+        </div>
+
+        <div class="row g-3">
+          <div class="col-md-5">
+            <label class="form-label" for="day-close-reason">Причина</label>
+            <select class="form-select" id="day-close-reason" name="reason" form="day-close-form">
+              {% for value, label in day_reason_choices %}
+                <option value="{{ value }}" {% if value == "force" %}selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-md-7">
+            <label class="form-label" for="day-close-comment">Комментарий для команды</label>
+            <input class="form-control" id="day-close-comment" name="comment"
+                   form="day-close-form" maxlength="1000"
+                   placeholder="Например: заболел мастер, срочный ремонт помещения">
+          </div>
+        </div>
+
+        <div class="force-orders">
+          <div class="force-orders__head">
+            <h3>Активные записи на день</h3>
+            <span class="badge text-bg-light border">{{ active_day_orders|length }}</span>
+          </div>
+
+          {% for order in active_day_orders %}
+            <article class="force-order">
+              <div class="force-order__info">
+                <strong>{{ order.client.name }}</strong>
+                <span>{{ order.scheduled_at|date:"H:i" }} · {{ order.service_name|default:"Без услуги" }}</span>
+                <span class="force-order__status">{{ order.status_label }}</span>
+              </div>
+              <p class="force-order__message">{{ order.cancel_message }}</p>
+              <div class="force-order__actions">
+                <a class="btn btn-outline-primary btn-sm" href="{{ order.client.phone_href }}">
+                  {% svg_icon "phone" 14 %} Позвонить
+                </a>
+                {% if order.client.whatsapp_url %}
+                  <a class="btn btn-outline-secondary btn-sm" href="{{ order.client.whatsapp_url }}"
+                     target="_blank" rel="noopener">WhatsApp</a>
+                {% endif %}
+                <button type="button" class="btn btn-outline-secondary btn-sm js-copy"
+                        data-copy-text="{{ order.cancel_message }}">
+                  {% svg_icon "copy" 14 %} Текст отмены
+                </button>
+                <form method="post" action="{% url 'shop:order_cancel' order.pk %}" class="inline-form">
+                  {% csrf_token %}
+                  <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                  <input type="hidden" name="reason" value="Форс-мажор">
+                  <button class="btn btn-outline-danger btn-sm" type="submit">
+                    Отменить заявку
+                  </button>
+                </form>
+              </div>
+            </article>
+          {% empty %}
+            <p class="force-orders__empty">Активных записей нет — день закроется без отмен.</p>
+          {% endfor %}
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Отмена</button>
+        <button type="submit" class="btn btn-danger" form="day-close-form">
+          Закрыть день
+        </button>
       </div>
     </div>
   </div>

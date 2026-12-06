@@ -109,7 +109,11 @@
               </td>
               <td data-label="Исполнитель">{{ order.executor_name|default:"—" }}</td>
               <td data-label="Статус">
-                <span class="badge text-bg-{{ order.status_color }}">{{ order.status_label }}</span>
+                {% if order.is_cancelled %}
+                  <span class="badge text-bg-secondary">Отменён</span>
+                {% else %}
+                  <span class="badge text-bg-{{ order.status_color }}">{{ order.status_label }}</span>
+                {% endif %}
               </td>
               <td data-label="Сумма" class="text-end tabular">{{ order.total_amount|rub }}</td>
             </tr>

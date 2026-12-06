@@ -38,8 +38,11 @@ def build_analytics(owner, period: str = "today") -> dict:
             owner=owner,
             scheduled_at__gte=start,
             scheduled_at__lt=end,
+            cancelled_at__isnull=True,
         ).select_related(
-            "service", "executor", "executor__master_profile"
+            "service",
+            "executor",
+            "owner__master_profile",
         )
     )
 
@@ -98,7 +101,7 @@ def build_analytics(owner, period: str = "today") -> dict:
         if order.service_id and order.service and order.service.cost_price <= 0:
             missing_cost += 1
 
-        executor_name = order.executor_name or "Без исполнителя"
+        executor_name = order.executor_name or "Владелец"
         executor_row = executor_rows.setdefault(
             executor_name,
             {

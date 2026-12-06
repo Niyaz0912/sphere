@@ -495,6 +495,29 @@ class PromoOffer(models.Model):
         return bool(self.promo_code or self.target_url)
 
 
+class Employee(models.Model):
+    """Сотрудник мастерской владельца — не отдельный аккаунт платформы."""
+
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="employees",
+        verbose_name="Владелец",
+    )
+    name = models.CharField("Имя", max_length=120)
+    role = models.CharField("Роль", max_length=80, blank=True)
+    is_active = models.BooleanField("Активен", default=True)
+    created_at = models.DateTimeField("Создан", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Сотрудник"
+        verbose_name_plural = "Сотрудники"
+        ordering = ("name", "id")
+
+    def __str__(self) -> str:
+        return f"{self.name} · {self.role}" if self.role else self.name
+
+
 class Order(models.Model):
     """Запись клиента: сделка, визит или заказ на изготовление."""
 
@@ -511,6 +534,13 @@ class Order(models.Model):
         (STATUS_DONE, "Выполнено"),
     ]
     STATUS_LABELS = dict(STATUS_CHOICES)
+    STATUS_SHORT_LABELS = {
+        STATUS_NEW: "Новая",
+        STATUS_CONFIRMED: "Подтв.",
+        STATUS_IN_PROGRESS: "В работе",
+        STATUS_TO_PAY: "К оплате",
+        STATUS_DONE: "Выполнено",
+    }
     STATUS_COLORS = {
         STATUS_NEW: "primary",
         STATUS_CONFIRMED: "info",
@@ -544,13 +574,13 @@ class Order(models.Model):
         related_name="orders",
     )
     executor = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
+        Employee,
         verbose_name="Исполнитель",
         null=True,
         blank=True,
         on_delete=models.SET_NULL,
-        related_name="assigned_orders",
-        help_text="Мастер или сотрудник, который выполняет заказ.",
+        related_name="orders",
+        help_text="Владелец или сотрудник мастерской, который выполняет заказ.",
     )
     client = models.ForeignKey(
         "core.Client",
@@ -601,6 +631,10 @@ class Order(models.Model):
         "Оплачено", max_digits=10, decimal_places=2, default=Decimal("0.00")
     )
     is_paid = models.BooleanField("Оплачен полностью", default=False)
+    cancelled_at = models.DateTimeField("Отменён", null=True, blank=True)
+    cancelled_reason = models.CharField(
+        "Причина отмены", max_length=200, blank=True
+    )
     cash_amount = models.DecimalField(
         "Наличными, ₽",
         max_digits=10,
@@ -681,11 +715,17 @@ class Order(models.Model):
         return self.get_status_display()
 
     @property
+    def status_short_label(self) -> str:
+        return self.STATUS_SHORT_LABELS.get(self.status, self.status_label)
+
+    @property
     def status_color(self) -> str:
         return self.STATUS_COLORS.get(self.status, "secondary")
 
     @property
     def next_status(self):
+        if self.is_cancelled:
+            return None
         return self.STATUS_FLOW.get(self.status)
 
     @property
@@ -706,18 +746,26 @@ class Order(models.Model):
         return self.status == self.STATUS_DONE
 
     @property
+    def is_cancelled(self) -> bool:
+        return self.cancelled_at is not None
+
+    @property
     def can_pay(self) -> bool:
-        return self.status == self.STATUS_TO_PAY and not self.is_paid
+        return (
+            self.status == self.STATUS_TO_PAY
+            and not self.is_paid
+            and not self.is_cancelled
+        )
 
     @property
     def executor_name(self) -> str:
-        if not self.executor_id:
-            return ""
-        profile = getattr(self.executor, "master_profile", None)
+        if self.executor_id and self.executor:
+            return self.executor.name
+        profile = getattr(self.owner, "master_profile", None)
         return (
             profile.display_name
             if profile is not None
-            else self.executor.get_username()
+            else self.owner.get_username()
         )
 
     @property
@@ -762,3 +810,13 @@ class Order(models.Model):
             if stage.pk == self.stage_id:
                 return stages[index + 1] if index + 1 < len(stages) else None
         return None
+
+
+def __getattr__(name):
+    """Совместимый доступ к модели закрытых дней из shop.models."""
+    if name in {"ScheduleException", "ClosedDay"}:
+        from core.models import ScheduleException
+
+        return ScheduleException
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+

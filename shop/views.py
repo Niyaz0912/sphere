@@ -6,7 +6,6 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 
 from django.contrib import messages
-from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.db.models import F, Q
@@ -17,14 +16,15 @@ from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 
-from core.models import Client, MasterProfile
+from core.models import Client, MasterProfile, ScheduleException
 from core.templatetags.sfera import rub
 
 from . import analytics as analytics_service
 from . import scheduling
+from . import timeline as timeline_service
 from .assistant import build_suggestions
 from .excel import export_workbook, import_workbook, template_workbook
-from .executors import executor_options, single_executor
+from .executors import executor_options, has_employees
 from .forms import (
     OrderForm,
     PaymentForm,
@@ -33,7 +33,7 @@ from .forms import (
     ServicePhotoCaptionForm,
     ServicePhotoUploadForm,
 )
-from .models import Order, PromoOffer, Service, ServicePhoto
+from .models import Employee, Order, PromoOffer, Service, ServicePhoto
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +100,30 @@ def _next_hour():
     return moment.replace(minute=0, second=0, microsecond=0)
 
 
+def _parse_day(value, default=None):
+    default = default or timezone.localdate()
+    if not value:
+        return default
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return default
+
+
+def _cancellation_message(profile, day, order) -> str:
+    business = profile.display_name if profile else "Сфера"
+    phone = (getattr(profile, "phone", "") or "").strip()
+    tail = f" Позвоните или напишите нам: {phone}." if phone else ""
+    service = order.service_name or "услуга"
+    local = timezone.localtime(order.scheduled_at)
+    return (
+        f"Здравствуйте, {order.client.short_name}! Это {business}. "
+        f"К сожалению, {day:%d.%m.%Y} нам нужно закрыть день по независящим "
+        f"причинам. Ваша запись на {local:%H:%M} ({service}) отменена. "
+        f"Давайте подберём другое время — ответьте на это сообщение.{tail}"
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Рабочий стол
 # --------------------------------------------------------------------------- #
@@ -109,22 +133,36 @@ def _next_hour():
 def dashboard(request):
     user = request.user
     profile = MasterProfile.for_user(user)
+    today = timezone.localdate()
+    selected_date = _parse_day(request.GET.get("date"), today)
 
-    view_mode = request.GET.get("view") or request.GET.get("mode") or "kanban"
-    if view_mode not in ("kanban", "list"):
+    raw_view = request.GET.get("view") or request.GET.get("mode") or "kanban"
+    calendar_scale = request.GET.get("scale") or "month"
+    if raw_view in ("timeline", "grid", "day", "schedule"):
+        view_mode = "calendar"
+        if not request.GET.get("scale"):
+            calendar_scale = "week" if raw_view == "timeline" else "day"
+    elif raw_view == "calendar":
+        view_mode = "calendar"
+    elif raw_view in ("kanban", "list"):
+        view_mode = raw_view
+    else:
         view_mode = "kanban"
+    if calendar_scale not in ("month", "week", "day"):
+        calendar_scale = "month"
 
     filter_key = request.GET.get("filter") or "active"
     if filter_key not in dict(LIST_FILTERS):
         filter_key = "active"
 
     orders = list(
-        Order.objects.filter(owner=user)
+        Order.objects.filter(
+            owner=user, cancelled_at__isnull=True
+        )
         .select_related(
             "client",
             "service",
             "executor",
-            "executor__master_profile",
             "owner__master_profile",
             "stage",
         )
@@ -150,9 +188,27 @@ def dashboard(request):
             }
         )
 
-    today = timezone.localdate()
     today_start = _local_day_start(today)
     today_end = today_start + timedelta(days=1)
+
+    day_start = _local_day_start(selected_date)
+    day_end = day_start + timedelta(days=1)
+    day_orders = [
+        order
+        for order in orders
+        if day_start <= order.scheduled_at < day_end
+    ]
+    closed_day = ScheduleException.objects.filter(
+        owner=user, date=selected_date, is_active=True
+    ).first()
+    active_day_orders = [
+        order
+        for order in day_orders
+        if order.status
+        in (Order.STATUS_NEW, Order.STATUS_CONFIRMED, Order.STATUS_IN_PROGRESS)
+    ]
+    for order in active_day_orders:
+        order.cancel_message = _cancellation_message(profile, selected_date, order)
 
     if filter_key == "today":
         list_orders = [
@@ -186,8 +242,243 @@ def dashboard(request):
         (today.replace(day=28) + timedelta(days=4)).replace(day=1)
     )
     has_services = Service.objects.filter(owner=user).exists()
-    executors = executor_options()
-    show_executor_select = len(executors) > 1
+    executors = executor_options(user)
+    show_executor_select = has_employees(user)
+
+    service_durations = list(
+        Service.objects.filter(owner=user, is_active=True).values_list(
+            "duration_minutes", flat=True
+        )
+    )
+    load_duration = min(
+        [duration for duration in service_durations if duration] or [30]
+    )
+    expand_start = (request.GET.get("expand") or "").strip()
+
+    calendar_month_start = selected_date.replace(day=1)
+    closed_month = set(
+        ScheduleException.objects.filter(
+            owner=user,
+            date__year=selected_date.year,
+            date__month=selected_date.month,
+            is_active=True,
+        ).values_list("date", flat=True)
+    )
+    calendar_month = timeline_service.build_month_grid(
+        profile=profile,
+        month_start=calendar_month_start,
+        orders=orders,
+        closed_dates=closed_month,
+        selected_date=selected_date,
+        today=today,
+        has_services=has_services,
+        load_duration=load_duration,
+    )
+
+    week_start = selected_date - timedelta(days=selected_date.weekday())
+    week_end = week_start + timedelta(days=6)
+    week_days = [
+        week_start + timedelta(days=index) for index in range(7)
+    ]
+    week_working_days = [
+        day for day in week_days if profile.is_working_day(day)
+    ]
+    week_orders_by_day = {}
+    for order in orders:
+        order_day = timezone.localtime(order.scheduled_at).date()
+        if week_start <= order_day <= week_end:
+            week_orders_by_day.setdefault(order_day, []).append(order)
+    closed_week = set(
+        ScheduleException.objects.filter(
+            owner=user,
+            date__gte=week_start,
+            date__lte=week_end,
+            is_active=True,
+        ).values_list("date", flat=True)
+    )
+    week_columns = []
+    for day in week_working_days:
+        day_orders_for_day = week_orders_by_day.get(day, [])
+        closed_for_day = day in closed_week
+        load = timeline_service.day_load(
+            profile,
+            day,
+            day_orders_for_day,
+            closed=closed_for_day,
+            load_duration=load_duration,
+        )
+        week_columns.append(
+            {
+                "id": None,
+                "day": day,
+                "orders": day_orders_for_day,
+                "header_title": (
+                    f"{timeline_service.WEEKDAY_SHORT[day.weekday()]} "
+                    f"{day.day}"
+                ),
+                "is_today": day == today,
+                "is_selected": day == selected_date,
+                "is_closed": closed_for_day,
+                "is_working": True,
+                "load": load,
+                "load_label": timeline_service.LOAD_LABELS[load],
+            }
+        )
+    calendar_week = None
+    if week_columns:
+        calendar_week = timeline_service.build_timeline_grid(
+            profile=profile,
+            columns=week_columns,
+            mode="week",
+            has_services=has_services,
+            selected_day=selected_date,
+            expand_start=expand_start,
+            collapse_gaps=False,
+        )
+        calendar_week["range_label"] = (
+            f"{week_start:%d.%m}–{week_end:%d.%m}"
+        )
+
+    day_is_working = profile.is_working_day(selected_date)
+    calendar_day_load = timeline_service.day_load(
+        profile,
+        selected_date,
+        day_orders,
+        closed=bool(closed_day),
+        load_duration=load_duration,
+    )
+    calendar_day = None
+    if day_is_working:
+        if executors:
+            day_columns = [
+                {
+                    "id": None,
+                    "name": profile.display_name,
+                    "header_title": profile.display_name,
+                    "day": selected_date,
+                    "orders": [
+                        order
+                        for order in day_orders
+                        if order.executor_id is None
+                    ],
+                    "is_today": selected_date == today,
+                    "is_selected": False,
+                    "is_closed": bool(closed_day),
+                    "is_working": True,
+                }
+            ]
+            for employee in executors:
+                if not employee["id"]:
+                    continue
+                day_columns.append(
+                    {
+                        "id": employee["id"],
+                        "name": employee["name"],
+                        "header_title": employee["name"],
+                        "day": selected_date,
+                        "orders": [
+                            order
+                            for order in day_orders
+                            if order.executor_id == employee["id"]
+                        ],
+                        "is_today": selected_date == today,
+                        "is_selected": False,
+                        "is_closed": bool(closed_day),
+                        "is_working": True,
+                    }
+                )
+            known_ids = {
+                column["id"]
+                for column in day_columns
+                if column["id"]
+            }
+            for order in day_orders:
+                if (
+                    order.executor_id
+                    and order.executor_id not in known_ids
+                ):
+                    day_columns.append(
+                        {
+                            "id": order.executor_id,
+                            "name": order.executor_name,
+                            "header_title": order.executor_name,
+                            "day": selected_date,
+                            "orders": [
+                                item
+                                for item in day_orders
+                                if item.executor_id == order.executor_id
+                            ],
+                            "is_today": selected_date == today,
+                            "is_selected": False,
+                            "is_closed": bool(closed_day),
+                            "is_working": True,
+                        }
+                    )
+                    known_ids.add(order.executor_id)
+            calendar_day = timeline_service.build_timeline_grid(
+                profile=profile,
+                columns=day_columns,
+                mode="team",
+                has_services=has_services,
+                selected_day=selected_date,
+                expand_start=expand_start,
+                collapse_gaps=False,
+            )
+        else:
+            day_columns = [
+                {
+                    "id": None,
+                    "name": profile.display_name,
+                    "header_title": (
+                        f"{timeline_service.WEEKDAY_SHORT[selected_date.weekday()]} "
+                        f"{selected_date.day}"
+                    ),
+                    "day": selected_date,
+                    "orders": day_orders,
+                    "is_today": selected_date == today,
+                    "is_selected": True,
+                    "is_closed": bool(closed_day),
+                    "is_working": True,
+                }
+            ]
+            calendar_day = timeline_service.build_timeline_grid(
+                profile=profile,
+                columns=day_columns,
+                mode="day",
+                has_services=has_services,
+                selected_day=selected_date,
+                expand_start=expand_start,
+                collapse_gaps=False,
+            )
+
+    calendar_nav = {
+        "month": {
+            "prev": (
+                calendar_month_start - timedelta(days=1)
+            ).replace(day=1),
+            "next": (
+                calendar_month_start + timedelta(days=32)
+            ).replace(day=1),
+            "today": today,
+        },
+        "week": {
+            "prev": selected_date - timedelta(days=7),
+            "next": selected_date + timedelta(days=7),
+            "today": today,
+        },
+        "day": {
+            "prev": selected_date - timedelta(days=1),
+            "next": selected_date + timedelta(days=1),
+            "today": today,
+        },
+    }
+
+    timeline = None
+    if calendar_scale == "week":
+        timeline = calendar_week
+    elif calendar_scale == "day":
+        timeline = calendar_day
+
     stats = {
         "active": len(active_orders),
         "today": sum(
@@ -208,6 +499,18 @@ def dashboard(request):
         ),
     }
 
+    now = timezone.now()
+    next_visit = next(
+        (
+            order
+            for order in orders
+            if order.scheduled_at >= now
+            and order.status != Order.STATUS_DONE
+        ),
+        None,
+    )
+
+    active_nav = calendar_nav[calendar_scale]
     return render(
         request,
         "shop/dashboard.html",
@@ -225,6 +528,27 @@ def dashboard(request):
             "executors": executors,
             "show_executor_select": show_executor_select,
             "today": today,
+            "selected_date": selected_date,
+            "prev_date": active_nav["prev"],
+            "next_date": active_nav["next"],
+            "closed_day": closed_day,
+            "active_day_orders": active_day_orders,
+            "day_reason_choices": ScheduleException.REASON_CHOICES,
+            "timeline": timeline,
+            "expand_start": expand_start,
+            "calendar_scale": calendar_scale,
+            "calendar_month": calendar_month,
+            "calendar_week": calendar_week,
+            "calendar_day": calendar_day,
+            "calendar_day_load": calendar_day_load,
+            "calendar_day_load_label": timeline_service.LOAD_LABELS[
+                calendar_day_load
+            ],
+            "calendar_nav": calendar_nav,
+            "calendar_month_start": calendar_month_start,
+            "day_is_working": day_is_working,
+            "load_duration": load_duration,
+            "next_visit": next_visit,
             "has_services": has_services,
             "public_url": request.build_absolute_uri(profile.get_absolute_url()),
         },
@@ -237,6 +561,28 @@ def order_create(request):
     clients = list(Client.objects.filter(owner=user).order_by("name"))
 
     initial = {"scheduled_at": _next_hour()}
+    date_param = request.GET.get("date")
+    time_param = request.GET.get("time")
+    if date_param:
+        try:
+            day = datetime.strptime(date_param, "%Y-%m-%d").date()
+            clock = None
+            if time_param:
+                try:
+                    clock = datetime.strptime(time_param, "%H:%M").time()
+                except (TypeError, ValueError):
+                    clock = None
+            if clock is None:
+                clock = MasterProfile.for_user(user).get_shift_times()[0]
+            initial["scheduled_at"] = timezone.make_aware(
+                datetime.combine(day, clock),
+                timezone.get_current_timezone(),
+            )
+        except (TypeError, ValueError):
+            pass
+    executor_param = (request.GET.get("executor") or "").strip()
+    if executor_param.isdigit():
+        initial["executor"] = int(executor_param)
     client_id = request.GET.get("client")
     if client_id:
         selected = next(
@@ -270,7 +616,7 @@ def order_create(request):
             "clients": clients,
             "title": "Новая запись",
             "status_label": Order.STATUS_LABELS[Order.STATUS_NEW],
-            "show_executor_select": len(executor_options()) > 1,
+            "show_executor_select": has_employees(user),
         },
     )
 
@@ -279,6 +625,15 @@ def order_create(request):
 @require_POST
 def order_edit(request, pk):
     order = get_object_or_404(Order, pk=pk, owner=request.user)
+    if order.is_cancelled:
+        return JsonResponse(
+            {
+                "ok": False,
+                "error": "Заявка отменена — редактирование недоступно.",
+                "errors": {},
+            },
+            status=400,
+        )
     form = OrderForm(request.POST, instance=order, owner=request.user)
     if not form.is_valid():
         return JsonResponse(
@@ -304,6 +659,15 @@ def order_edit(request, pk):
 def order_pay(request, pk):
     """Единовременная полная оплата заказа на этапе «К оплате»."""
     order = get_object_or_404(Order, pk=pk, owner=request.user)
+    if order.is_cancelled:
+        return JsonResponse(
+            {
+                "ok": False,
+                "error": "Заявка отменена — оплата недоступна.",
+                "errors": {},
+            },
+            status=400,
+        )
     if order.status != Order.STATUS_TO_PAY:
         return JsonResponse(
             {
@@ -384,6 +748,12 @@ def order_pay(request, pk):
 @require_POST
 def order_advance(request, pk):
     order = get_object_or_404(Order, pk=pk, owner=request.user)
+    if order.is_cancelled:
+        message = "Заявка отменена — действие недоступно."
+        if _wants_json(request):
+            return JsonResponse({"ok": False, "error": message}, status=400)
+        messages.error(request, message)
+        return _redirect_back(request)
     if order.status == Order.STATUS_TO_PAY:
         message = "Сначала примите полную оплату по заказу."
         if _wants_json(request):
@@ -400,13 +770,7 @@ def order_advance(request, pk):
         return _redirect_back(request)
 
     order.status = next_status
-    update_fields = ["status", "updated_at"]
-    if next_status in (Order.STATUS_CONFIRMED, Order.STATUS_IN_PROGRESS):
-        only_executor = single_executor()
-        if only_executor is not None:
-            order.executor = only_executor
-            update_fields.append("executor")
-    order.save(update_fields=update_fields)
+    order.save(update_fields=["status", "updated_at"])
     message = f"{order.client.name}: статус «{order.status_label}»."
     if order.executor_id:
         message += f" Исполнитель: {order.executor_name}."
@@ -428,13 +792,22 @@ def order_advance(request, pk):
 @require_POST
 def order_executor(request, pk):
     order = get_object_or_404(Order, pk=pk, owner=request.user)
+    if order.is_cancelled:
+        message = "Заявка отменена — действие недоступно."
+        if _wants_json(request):
+            return JsonResponse(
+                {"ok": False, "error": message, "errors": {"executor": message}},
+                status=400,
+            )
+        messages.error(request, message)
+        return _redirect_back(request)
     raw_executor = (
         request.POST.get("executor")
         or request.POST.get("executor_id")
         or ""
     ).strip()
     executor = None
-    if raw_executor:
+    if raw_executor and has_employees(request.user):
         if not raw_executor.isdigit():
             message = "Исполнитель не найден."
             if _wants_json(request):
@@ -444,14 +817,11 @@ def order_executor(request, pk):
                 )
             messages.error(request, message)
             return _redirect_back(request)
-        executor = get_user_model().objects.filter(
-            pk=int(raw_executor), is_active=True
+        executor = Employee.objects.filter(
+            pk=int(raw_executor),
+            owner=request.user,
+            is_active=True,
         ).first()
-        if executor is None:
-            master_profile = MasterProfile.objects.filter(
-                pk=int(raw_executor), user__is_active=True
-            ).first()
-            executor = master_profile.user if master_profile else None
         if executor is None:
             message = "Исполнитель не найден."
             if _wants_json(request):
@@ -465,7 +835,7 @@ def order_executor(request, pk):
     order.executor = executor
     order.save(update_fields=["executor", "updated_at"])
     message = (
-        f"Исполнитель: {order.executor_name}." if executor else "Исполнитель снят."
+        f"Исполнитель: {order.executor_name}." if executor else "Заказ на владельце."
     )
     if _wants_json(request):
         return JsonResponse(
@@ -478,6 +848,100 @@ def order_executor(request, pk):
             }
         )
     messages.success(request, message)
+    return _redirect_back(request)
+
+
+@login_required
+@require_POST
+def day_close(request):
+    user = request.user
+    day = _parse_day(request.POST.get("date"), timezone.localdate())
+    reason_raw = (request.POST.get("reason") or "").strip()
+    reason_keys = {
+        key for key, _label in ScheduleException.REASON_CHOICES
+    }
+    if reason_raw in reason_keys:
+        reason = reason_raw
+    else:
+        reason_by_label = {
+            label.casefold(): key
+            for key, label in ScheduleException.REASON_CHOICES
+        }
+        reason = reason_by_label.get(
+            reason_raw.casefold(), ScheduleException.REASON_FORCE
+        )
+    comment = (request.POST.get("comment") or "").strip()[:1000]
+
+    exception, _ = ScheduleException.objects.get_or_create(
+        owner=user,
+        date=day,
+        defaults={"reason": reason, "comment": comment},
+    )
+    exception.reason = reason
+    exception.comment = comment
+    exception.is_active = True
+    exception.save(update_fields=["reason", "comment", "is_active"])
+
+    messages.success(
+        request,
+        f"День {day:%d.%m.%Y} закрыт: {exception.reason_label}. "
+        "Он исключён из онлайн-записи.",
+    )
+    return _redirect_back(request)
+
+
+@login_required
+@require_POST
+def day_reopen(request):
+    day = _parse_day(request.POST.get("date"), timezone.localdate())
+    exception = ScheduleException.objects.filter(
+        owner=request.user, date=day, is_active=True
+    ).first()
+    if exception is None:
+        messages.info(request, "Этот день уже открыт.")
+    else:
+        exception.is_active = False
+        exception.save(update_fields=["is_active"])
+        messages.success(
+            request,
+            f"День {day:%d.%m.%Y} снова открыт для записи.",
+        )
+    return _redirect_back(request)
+
+
+@login_required
+@require_POST
+def order_cancel(request, pk):
+    order = get_object_or_404(Order, pk=pk, owner=request.user)
+    if order.is_cancelled:
+        messages.info(request, "Заявка уже отменена.")
+        return _redirect_back(request)
+    if order.status not in (
+        Order.STATUS_NEW,
+        Order.STATUS_CONFIRMED,
+        Order.STATUS_IN_PROGRESS,
+    ):
+        messages.error(
+            request,
+            "Отменить можно только новую, подтверждённую или активную заявку.",
+        )
+        return _redirect_back(request)
+
+    order.cancelled_at = timezone.now()
+    order.cancelled_reason = (
+        request.POST.get("reason") or "Форс-мажор"
+    ).strip()[:200]
+    order.save(
+        update_fields=[
+            "cancelled_at",
+            "cancelled_reason",
+            "updated_at",
+        ]
+    )
+    messages.success(
+        request,
+        f"Заявка {order.client.name} на {timezone.localtime(order.scheduled_at):%d.%m %H:%M} отменена.",
+    )
     return _redirect_back(request)
 
 
@@ -802,6 +1266,8 @@ def available_slots(request, master_id, service_id):
         message = "Прошедшая дата."
     elif day > today + timedelta(days=scheduling.MAX_BOOKING_DAYS):
         message = "Запись открыта не более чем на 180 дней вперёд."
+    elif scheduling.is_day_closed(profile.user, day):
+        message = "Этот день закрыт мастером. Выберите другую дату."
     elif not profile.is_working_day(day):
         message = "В этот день мастер не работает."
     elif service.is_express and used >= limit:

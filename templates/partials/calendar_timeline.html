@@ -1,0 +1,121 @@
+{% load sfera %}
+<div class="timeline-meta">
+  <strong>{{ timeline.range_label }}</strong>
+  <span>{{ timeline.shift_start }}–{{ timeline.shift_end }}</span>
+  {% if closed_day and calendar_scale == 'day' %}
+    <span class="badge text-bg-secondary">Закрыто: {{ closed_day.reason_label }}</span>
+  {% endif %}
+  {% if expand_start %}
+    <a class="timeline-meta__link"
+       href="?view=calendar&amp;scale={{ calendar_scale }}&amp;date={{ selected_date|date:'Y-m-d' }}">Свернуть свободное время</a>
+  {% endif %}
+</div>
+
+{% if closed_day and calendar_scale == 'day' %}
+  <div class="timeline-closed" role="status">
+    <span class="timeline-closed__icon">{% svg_icon "calendar" 18 %}</span>
+    <div>
+      <strong>День закрыт: {{ closed_day.reason_label }}</strong>
+      {% if closed_day.comment %}<p>{{ closed_day.comment }}</p>{% endif %}
+      <p>Он исключён из публичного календаря и онлайн-записи.</p>
+    </div>
+    {% if active_day_orders %}
+      <button type="button" class="btn btn-outline-danger btn-sm ms-auto"
+              data-bs-toggle="modal" data-bs-target="#forceMajeureModal">
+        Активные заявки: {{ active_day_orders|length }}
+      </button>
+    {% endif %}
+  </div>
+{% endif %}
+
+<div class="timeline-scroll">
+  <div class="timeline-grid timeline-grid--{{ timeline.mode }}"
+       style="--tl-height: {{ timeline.height }}px;">
+    <div class="timeline-gutter" style="height: {{ timeline.height }}px;">
+      {% for row in timeline.rows %}
+        <div class="tl-tick {% if row.is_hour %}is-hour{% endif %}"
+             style="top: {{ row.top }}px; height: {{ row.height }}px;">
+          <span>{{ row.label }}</span>
+        </div>
+      {% endfor %}
+    </div>
+
+    <div class="timeline-columns">
+      {% for column in timeline.columns %}
+        <div class="tl-col {% if column.is_today %}tl-col--today{% endif %} {% if column.is_selected %}tl-col--selected{% endif %} {% if not column.is_working %}tl-col--off{% endif %} {% if column.is_closed %}tl-col--closed{% endif %} {% if column.load %}tl-col--load-{{ column.load }}{% endif %}">
+          <header class="tl-col__head {% if column.is_today %}is-today{% endif %} {% if column.is_selected %}is-selected{% endif %} {% if column.is_closed %}is-closed{% endif %}">
+            <strong>{{ column.header_title }}</strong>
+            <span>
+              {{ column.count|ru_plural:"запись,записи,записей" }}
+              • {{ column.total|rub }}
+            </span>
+          </header>
+          <div class="tl-body" style="height: {{ timeline.height }}px;">
+            {% if timeline.lunch %}
+              <div class="tl-lunch"
+                   style="top: {{ timeline.lunch.top }}px; height: {{ timeline.lunch.height }}px;">
+                <span>{{ timeline.lunch.label }}</span>
+              </div>
+            {% endif %}
+
+            {% for slot in column.slots %}
+              {% if slot.url %}
+                <a class="tl-slot" href="{{ slot.url }}"
+                   style="top: {{ slot.top }}px; height: {{ slot.height }}px;"
+                   title="Создать запись на {{ slot.time }}"
+                   aria-label="Создать запись на {{ slot.time }}">
+                  <span class="tl-slot__plus" aria-hidden="true">+</span>
+                </a>
+              {% else %}
+                <span class="tl-slot is-disabled"
+                      style="top: {{ slot.top }}px; height: {{ slot.height }}px;"></span>
+              {% endif %}
+            {% endfor %}
+
+            {% for card in column.cards %}
+              <article class="tl-card tl-card--status-{{ card.order.status }} {% if card.is_side %}tl-card--side{% endif %} {% if card.is_express %}tl-card--express{% endif %}"
+                       style="top: {{ card.top }}px; height: {{ card.height }}px;"
+                       title="{{ card.start_label }}–{{ card.end_label }} · {{ card.order.client.name }} — {{ card.order.service_name }} · {{ card.order.total_amount|rub }} · {{ card.order.status_label }}">
+                <div class="tl-card__top">
+                  <span class="tl-card__time">{{ card.start_label }}–{{ card.end_label }}</span>
+                  {% if card.is_express %}
+                    <span class="tl-card__badge">Экспресс</span>
+                  {% endif %}
+                </div>
+                <span class="tl-card__service">{{ card.order.service_name|default:"Без услуги" }}</span>
+                <div class="tl-card__bottom">
+                  <a class="tl-card__client" href="{% url 'core:client_detail' card.order.client_id %}">
+                    {{ card.order.client.name }}
+                  </a>
+                  <span class="tl-card__sum">{{ card.order.total_amount|rub }}</span>
+                  <span class="tl-card__status">{{ card.order.status_short_label }}</span>
+                </div>
+
+                {% if card.pause %}
+                  <span class="tl-pause"
+                        style="top: {{ card.pause.top }}px; height: {{ card.pause.height }}px;">
+                    {{ card.pause.label }}
+                  </span>
+                {% endif %}
+              </article>
+            {% endfor %}
+          </div>
+        </div>
+      {% endfor %}
+
+      {% if timeline.gaps %}
+        <div class="timeline-gaps" aria-label="Свободное время">
+          {% for gap in timeline.gaps %}
+            <div class="timeline-gap" style="top: {{ gap.top }}px; height: {{ gap.height }}px;">
+              <span class="timeline-gap__label">{{ gap.label }}</span>
+              <span class="timeline-gap__actions">
+                <a class="btn btn-primary btn-sm" href="{{ gap.book_url }}">+ Записать</a>
+                <a class="btn btn-outline-secondary btn-sm" href="{{ gap.expand_url }}">Развернуть</a>
+              </span>
+            </div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    </div>
+  </div>
+</div>

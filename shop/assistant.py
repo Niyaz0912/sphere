@@ -3,7 +3,7 @@
 from datetime import timedelta
 from decimal import Decimal
 
-from django.db.models import Max
+from django.db.models import Max, Q
 from django.urls import reverse
 from django.utils import timezone
 
@@ -47,6 +47,7 @@ def build_suggestions(owner, profile=None, now=None) -> list[dict]:
         Order.objects.filter(
             owner=owner,
             status=Order.STATUS_TO_PAY,
+            cancelled_at__isnull=True,
         )
         .select_related("client")
         .order_by("scheduled_at")
@@ -87,6 +88,7 @@ def build_suggestions(owner, profile=None, now=None) -> list[dict]:
                 Order.STATUS_IN_PROGRESS,
             ],
             updated_at__lt=now - timedelta(days=STALE_DAYS),
+            cancelled_at__isnull=True,
         )
         .select_related("client")
         .order_by("updated_at")
@@ -115,7 +117,12 @@ def build_suggestions(owner, profile=None, now=None) -> list[dict]:
     cutoff = now - timedelta(days=SLEEPING_DAYS)
     sleeping_qs = (
         Client.objects.filter(owner=owner)
-        .annotate(last_visit=Max("orders__scheduled_at"))
+        .annotate(
+            last_visit=Max(
+                "orders__scheduled_at",
+                filter=Q(orders__cancelled_at__isnull=True),
+            )
+        )
         .filter(last_visit__lt=cutoff)
         .order_by("last_visit")
     )

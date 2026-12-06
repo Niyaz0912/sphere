@@ -84,7 +84,7 @@ MEDIA_ROOT = BASE_DIR / "media"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # Версия статики в query-строке, чтобы браузер не держал старый JS/CSS.
-ASSET_VERSION = "5.3.0"
+ASSET_VERSION = "5.9.0"
 
 LOGIN_URL = "login"
 LOGIN_REDIRECT_URL = "shop:dashboard"

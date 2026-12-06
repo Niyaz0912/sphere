@@ -143,7 +143,6 @@ class Command(BaseCommand):
             paid,
             method,
             details,
-            executor=None,
         ):
             service = services[service_name]
             paid_amount = Decimal(paid)
@@ -163,7 +162,7 @@ class Command(BaseCommand):
                 service=service,
                 service_name=service.name,
                 status=status,
-                executor=executor or user,
+                executor=None,
                 scheduled_at=scheduled,
                 total_amount=Decimal(total),
                 paid_amount=paid_amount,
@@ -215,7 +214,6 @@ class Command(BaseCommand):
                 "0.00",
                 Order.PAYMENT_NONE,
                 "Хочет убрать мелкие царапины после парковки.",
-                executor=None,
             ),
             make_order(
                 "Анна Смирнова",
@@ -236,7 +234,6 @@ class Command(BaseCommand):
                 "0.00",
                 Order.PAYMENT_NONE,
                 "Диагностика перед покупкой автомобиля. Клиент перенёс визит.",
-                executor=None,
             ),
             make_order(
                 "Сергей Кузнецов",

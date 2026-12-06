@@ -399,10 +399,68 @@ class Client(models.Model):
     def total_revenue(self) -> Decimal:
         from django.db.models import Sum
 
-        total = self.orders.aggregate(total=Sum("paid_amount"))["total"]
+        total = self.orders.filter(cancelled_at__isnull=True).aggregate(
+            total=Sum("paid_amount")
+        )["total"]
         return total or Decimal("0.00")
 
     def last_visit(self):
         from django.db.models import Max
 
-        return self.orders.aggregate(last=Max("scheduled_at"))["last"]
+        return self.orders.filter(cancelled_at__isnull=True).aggregate(
+            last=Max("scheduled_at")
+        )["last"]
+
+
+class ScheduleException(models.Model):
+    """Закрытый мастером день: форс-мажор, болезнь или техпричины."""
+
+    REASON_SICK = "sick"
+    REASON_TECHNICAL = "technical"
+    REASON_FORCE = "force"
+    REASON_OTHER = "other"
+    REASON_CHOICES = [
+        (REASON_SICK, "Болезнь"),
+        (REASON_TECHNICAL, "Технические причины"),
+        (REASON_FORCE, "Форс-мажор"),
+        (REASON_OTHER, "Другая причина"),
+    ]
+
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="schedule_exceptions",
+        verbose_name="Мастер",
+    )
+    date = models.DateField("Дата")
+    reason = models.CharField(
+        "Причина",
+        max_length=20,
+        choices=REASON_CHOICES,
+        default=REASON_FORCE,
+    )
+    comment = models.TextField("Комментарий", blank=True)
+    is_active = models.BooleanField("День закрыт", default=True)
+    created_at = models.DateTimeField("Создан", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Закрытый день"
+        verbose_name_plural = "Закрытые дни"
+        ordering = ("-date", "-created_at")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("owner", "date"),
+                name="unique_schedule_exception_per_day",
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.date:%d.%m.%Y} · {self.reason_label}"
+
+    @property
+    def reason_label(self) -> str:
+        return self.get_reason_display()
+
+
+ClosedDay = ScheduleException
+

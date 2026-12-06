@@ -1,6 +1,14 @@
 from django.contrib import admin
 
-from .models import Order, PipelineStage, PromoOffer, Service, ServicePhoto
+from .models import Employee, Order, PipelineStage, PromoOffer, Service, ServicePhoto
+
+
+@admin.register(Employee)
+class EmployeeAdmin(admin.ModelAdmin):
+    list_display = ("name", "role", "owner", "is_active", "created_at")
+    list_filter = ("owner", "is_active")
+    search_fields = ("name", "role", "owner__username")
+    ordering = ("owner", "name", "id")
 
 
 @admin.register(ServicePhoto)
@@ -78,7 +86,7 @@ class OrderAdmin(admin.ModelAdmin):
         "client__name",
         "client__phone",
         "service_name",
-        "executor__username",
+        "executor__name",
         "work_details",
     )
     date_hierarchy = "scheduled_at"

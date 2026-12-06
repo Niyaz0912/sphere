@@ -8,7 +8,7 @@ from django import forms
 from core.forms import BootstrapFormMixin
 from core.templatetags.sfera import rub
 
-from .executors import available_executors, executor_queryset
+from .executors import active_employees
 from .models import Order, PipelineStage, PromoOffer, Service, ServicePhoto
 
 
@@ -317,7 +317,7 @@ class OrderForm(BootstrapFormMixin, forms.ModelForm):
         labels = {
             "client": "Клиент",
             "service": "Услуга из прайса",
-            "executor": "Мастер-исполнитель",
+            "executor": "Исполнитель",
             "scheduled_at": "Дата и время",
             "total_amount": "Стоимость услуги, ₽",
             "work_details": "Работы и материалы",
@@ -345,10 +345,14 @@ class OrderForm(BootstrapFormMixin, forms.ModelForm):
 
         self.fields["service"].required = False
         self.fields["service"].empty_label = "Без услуги"
-        self.fields["executor"].queryset = executor_queryset()
-        self.fields["executor"].required = False
-        self.fields["executor"].empty_label = "Не назначен"
-        if len(available_executors()) <= 1:
+        if self.owner is not None:
+            employees = active_employees(self.owner)
+            self.fields["executor"].queryset = employees
+            self.fields["executor"].required = False
+            self.fields["executor"].empty_label = "Владелец"
+            if not employees.exists():
+                self.fields.pop("executor", None)
+        else:
             self.fields.pop("executor", None)
         self.fields["total_amount"].required = False
         self.fields["scheduled_at"].input_formats = [

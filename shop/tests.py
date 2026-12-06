@@ -20,12 +20,14 @@ from django.utils import timezone
 from openpyxl import Workbook, load_workbook
 from PIL import Image
 
-from core.models import Client, MasterProfile
+from core.models import Client, MasterProfile, ScheduleException
 
 from .analytics import build_analytics
 from .assistant import build_suggestions
+from .executors import active_employees, executor_options, has_employees
 from .excel import HEADERS, export_workbook, template_workbook
 from .models import (
+    Employee,
     Order,
     PipelineStage,
     PromoOffer,
@@ -155,6 +157,16 @@ class ShopBase(TestCase):
         }
         data.update(overrides)
         return Order.objects.create(**data)
+
+    def make_employee(self, name="Анна Мастер", role="Мастер", **overrides):
+        data = {
+            "owner": self.user,
+            "name": name,
+            "role": role,
+            "is_active": True,
+        }
+        data.update(overrides)
+        return Employee.objects.create(**data)
 
 
 class PipelineStageTests(TestCase):
@@ -338,7 +350,40 @@ class OrderModelTests(ShopBase):
         self.assertIn("благодарны за отзыв", order.review_message)
 
 
+class EmployeeModelTests(ShopBase):
+    def test_employee_scope_and_string(self):
+        employee = self.make_employee(name="Анна", role="Мастер")
+        other = User.objects.create_user("other-owner", password="StrongPass123")
+        foreign = Employee.objects.create(
+            owner=other, name="Чужой сотрудник", role="Мастер"
+        )
+        self.assertEqual(str(employee), "Анна · Мастер")
+        self.assertIsNotNone(employee.created_at)
+        self.assertTrue(has_employees(self.user))
+        options = executor_options(self.user)
+        self.assertEqual(len(options), 2)
+        self.assertEqual(options[0]["id"], "")
+        self.assertTrue(options[0]["is_owner"])
+        self.assertEqual(options[1]["id"], employee.pk)
+        self.assertNotIn(
+            foreign.pk,
+            [item["id"] for item in options],
+        )
+        self.assertIn(employee, active_employees(self.user))
+
+    def test_inactive_employee_is_not_available(self):
+        self.make_employee(name="Скрытый", is_active=False)
+        self.assertFalse(has_employees(self.user))
+        self.assertEqual(executor_options(self.user), [])
+
+
 class DashboardTests(ShopBase):
+    def workday(self):
+        day = timezone.localdate() + timedelta(days=1)
+        while day.weekday() >= 5:
+            day += timedelta(days=1)
+        return day
+
     def test_dashboard_requires_login(self):
         self.client.logout()
         response = self.client.get(reverse("shop:dashboard"))
@@ -464,15 +509,10 @@ class DashboardTests(ShopBase):
         self.assertNotContains(response, "Долг")
 
     def test_dashboard_shows_executor_name(self):
-        executor = User.objects.create_user(
-            "assigned-master", password="StrongPass123"
-        )
-        profile = MasterProfile.for_user(executor)
-        profile.business_name = "Мастер Анна"
-        profile.save()
+        employee = self.make_employee(name="Мастер Анна")
         self.make_order(
             status=Order.STATUS_IN_PROGRESS,
-            executor=executor,
+            executor=employee,
         )
         response = self.client.get(reverse("shop:dashboard"))
         self.assertContains(response, "Мастер Анна")
@@ -480,10 +520,60 @@ class DashboardTests(ShopBase):
     def test_single_master_hides_executor_select(self):
         self.make_order(status=Order.STATUS_CONFIRMED)
         response = self.client.get(reverse("shop:dashboard"))
+        self.assertFalse(response.context["show_executor_select"])
+        self.assertEqual(response.context["executors"], [])
         self.assertNotContains(response, "executor-form")
         self.assertNotContains(response, 'name="executor"')
         self.assertNotContains(response, "id_executor")
-        self.assertNotContains(response, "Мастер-исполнитель")
+
+    def test_other_platform_users_are_not_executors(self):
+        other = User.objects.create_user(
+            "other-org", password="StrongPass123"
+        )
+        self.make_order(status=Order.STATUS_CONFIRMED)
+        response = self.client.get(reverse("shop:dashboard"))
+        self.assertFalse(response.context["show_executor_select"])
+        self.assertEqual(response.context["executors"], [])
+        self.assertNotContains(response, other.username)
+
+        timeline = self.client.get(
+            reverse("shop:dashboard"),
+            {
+                "view": "calendar",
+                "scale": "week",
+                "date": timezone.localdate().isoformat(),
+            },
+        )
+        self.assertEqual(
+            len(timeline.context["timeline"]["columns"]), 5
+        )
+        self.assertEqual(
+            timeline.context["timeline"]["mode"], "week"
+        )
+        self.assertNotContains(timeline, other.username)
+
+    def test_cabinet_sidebar_and_clean_topbar(self):
+        response = self.client.get(reverse("shop:dashboard"))
+        self.assertEqual(response.status_code, 200)
+        for marker in (
+            "app-sidebar",
+            "app-topbar",
+            "data-sidebar-toggle",
+            "stats-strip",
+            "Ближайший клиент",
+            "Форс-мажор / Закрыть день",
+            "Моя страница",
+            "Заказы",
+            "Услуги",
+            "Клиенты",
+            "Аналитика",
+            "Настройки",
+        ):
+            self.assertContains(response, marker)
+        self.assertNotContains(response, 'class="app-nav"')
+        self.assertNotContains(response, "page-head--dashboard")
+        self.assertNotContains(response, "public-link-card")
+        self.assertNotContains(response, "mini-calendar")
 
     def test_pay_button_carries_total_amount(self):
         order = self.make_order(
@@ -495,23 +585,449 @@ class DashboardTests(ShopBase):
         self.assertContains(response, 'id="pay-amount-value"')
         self.assertContains(response, "Принять оплату: 3 000 ₽")
 
+    def test_calendar_renders_all_scales_for_instant_switch(self):
+        response = self.client.get(reverse("shop:dashboard"))
+        self.assertEqual(response.status_code, 200)
+        for marker in (
+            'id="calendar-view"',
+            'id="calendar-month-view"',
+            'id="calendar-week-view"',
+            'id="calendar-day-view"',
+            'id="calendar-controls"',
+            'data-calendar-scale="month"',
+            'data-calendar-scale="week"',
+            'data-calendar-scale="day"',
+            'data-calendar-nav="month"',
+            'data-calendar-nav="week"',
+            'data-calendar-nav="day"',
+            "data-calendar-date",
+        ):
+            self.assertContains(response, marker)
+        self.assertNotContains(response, 'type="submit">Показать')
+
+    def test_calendar_month_default_and_load_colors(self):
+        free_day = self.workday()
+        partial_day = free_day + timedelta(days=1)
+        full_day = free_day + timedelta(days=2)
+        blocked_day = free_day + timedelta(days=3)
+        off_day = free_day + timedelta(days=5)
+        self.make_order(
+            scheduled_at=at_time(partial_day, 10),
+            duration_minutes=90,
+        )
+        self.make_order(
+            scheduled_at=at_time(full_day, 9),
+            duration_minutes=660,
+        )
+        ScheduleException.objects.create(
+            owner=self.user,
+            date=blocked_day,
+            reason=ScheduleException.REASON_FORCE,
+            is_active=True,
+        )
+        response = self.client.get(
+            reverse("shop:dashboard"),
+            {
+                "view": "calendar",
+                "date": free_day.isoformat(),
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["calendar_scale"], "month")
+        self.assertContains(response, "calendar-month")
+        self.assertContains(response, "cal-day--free")
+        self.assertContains(response, "cal-day--partial")
+        self.assertContains(response, "cal-day--full")
+        self.assertContains(response, "cal-day--blocked")
+        self.assertContains(response, "cal-day--off")
+        self.assertContains(response, "cal-day__plus")
+
+        days = {
+            day["date"]: day
+            for week in response.context["calendar_month"]["weeks"]
+            for day in week
+        }
+        self.assertEqual(days[free_day]["load"], "free")
+        self.assertEqual(days[partial_day]["load"], "partial")
+        self.assertEqual(days[full_day]["load"], "full")
+        self.assertEqual(days[blocked_day]["load"], "blocked")
+        self.assertEqual(days[off_day]["load"], "off")
+        self.assertTrue(days[free_day]["show_book"])
+        self.assertFalse(days[blocked_day]["show_book"])
+        self.assertIn("scale=day", days[free_day]["day_url"])
+
+    def test_calendar_day_weekend_is_empty(self):
+        saturday = self.workday() + timedelta(days=5)
+        response = self.client.get(
+            reverse("shop:dashboard"),
+            {
+                "view": "calendar",
+                "scale": "day",
+                "date": saturday.isoformat(),
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.context["calendar_day"])
+        self.assertContains(response, "Выходной день")
+
+    def test_calendar_day_solo_is_one_column(self):
+        day = self.workday()
+        response = self.client.get(
+            reverse("shop:dashboard"),
+            {
+                "view": "calendar",
+                "scale": "day",
+                "date": day.isoformat(),
+            },
+        )
+        timeline = response.context["timeline"]
+        self.assertEqual(timeline["mode"], "day")
+        self.assertEqual(len(timeline["columns"]), 1)
+        self.assertContains(response, "timeline-grid--day")
+        self.assertContains(response, "tl-slot")
+
+    def test_timeline_view_renders_day_grid(self):
+        day = self.workday()
+        order = self.make_order(scheduled_at=at_time(day, 10))
+        response = self.client.get(
+            reverse("shop:dashboard"),
+            {
+                "view": "calendar",
+                "scale": "week",
+                "date": day.isoformat(),
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["view_mode"], "calendar")
+        timeline = response.context["timeline"]
+        self.assertIsNotNone(timeline)
+        self.assertEqual(timeline["mode"], "week")
+        self.assertEqual(len(timeline["columns"]), 5)
+        self.assertIsNotNone(timeline["lunch"])
+        self.assertContains(response, "Календарь")
+        self.assertContains(response, "timeline-grid--week")
+        self.assertContains(response, "Обед")
+        self.assertContains(response, order.client.name)
+        self.assertContains(response, "forceMajeureModal")
+        self.assertContains(response, "tl-card--status-new")
+        self.assertContains(response, "tl-card__top")
+        self.assertContains(response, "tl-card__service")
+        self.assertContains(response, "tl-card__bottom")
+        self.assertNotContains(response, "tl-card__main")
+        self.assertNotContains(response, "0 0 записей")
+
+    def test_timeline_hides_extra_dashboard_blocks(self):
+        self.make_order(scheduled_at=local_at(0, 10))
+        response = self.client.get(
+            reverse("shop:dashboard"),
+            {
+                "view": "calendar",
+                "scale": "week",
+                "date": timezone.localdate().isoformat(),
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "timeline-grid")
+        self.assertContains(response, 'id="dashboard-summary" hidden')
+        self.assertContains(response, 'id="board-toolbar" hidden')
+
+    def test_timeline_solo_is_weekly(self):
+        day = self.workday()
+        self.make_order(scheduled_at=at_time(day, 10))
+        response = self.client.get(
+            reverse("shop:dashboard"),
+            {
+                "view": "calendar",
+                "scale": "week",
+                "date": day.isoformat(),
+            },
+        )
+        timeline = response.context["timeline"]
+        columns = timeline["columns"]
+        self.assertEqual(timeline["mode"], "week")
+        self.assertEqual(len(columns), 5)
+        self.assertEqual(columns[0]["header_title"].split()[0], "Пн")
+        self.assertEqual(columns[-1]["header_title"].split()[0], "Пт")
+        self.assertTrue(any(column["is_selected"] for column in columns))
+        self.assertContains(response, "timeline-grid--week")
+        self.assertContains(response, "tl-col--selected")
+        self.assertContains(response, "tl-col--load-free")
+        self.assertContains(response, "Календарь")
+        self.assertNotContains(response, "Сб ")
+        self.assertNotContains(response, "Вс ")
+
+    def test_calendar_week_shows_hourly_free_slots(self):
+        day = self.workday()
+        response = self.client.get(
+            reverse("shop:dashboard"),
+            {
+                "view": "calendar",
+                "scale": "week",
+                "date": day.isoformat(),
+            },
+        )
+        timeline = response.context["timeline"]
+        self.assertFalse(timeline["gaps"])
+        self.assertContains(response, "tl-slot__plus")
+        self.assertContains(response, "Создать запись на 09:00")
+        self.assertNotContains(response, "Свободное время")
+
+    def test_timeline_renders_pause_and_overbook(self):
+        day = self.workday()
+        pause_service = Service.objects.create(
+            owner=self.user,
+            name="Окрашивание с паузой",
+            price=Decimal("6000.00"),
+            duration_minutes=120,
+            pause_start_min=30,
+            pause_duration_min=30,
+        )
+        self.make_order(
+            service=pause_service,
+            service_name=pause_service.name,
+            scheduled_at=at_time(day, 9),
+        )
+        express_service = Service.objects.create(
+            owner=self.user,
+            name="Экспресс-полировка",
+            price=Decimal("500.00"),
+            duration_minutes=10,
+            is_express=True,
+        )
+        self.make_order(
+            service=express_service,
+            service_name=express_service.name,
+            scheduled_at=at_time(day, 11),
+            is_overbook=True,
+        )
+        response = self.client.get(
+            reverse("shop:dashboard"),
+            {
+                "view": "calendar",
+                "scale": "week",
+                "date": day.isoformat(),
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "tl-pause")
+        self.assertContains(response, "Окно ожидания")
+        self.assertContains(response, "tl-card--side")
+        self.assertContains(response, "Экспресс")
+
+    def test_timeline_has_column_per_master(self):
+        day = timezone.localdate() + timedelta(days=1)
+        while day.weekday() >= 5:
+            day += timedelta(days=1)
+        employee = self.make_employee(name="Второй мастер")
+        self.make_order(scheduled_at=at_time(day, 9))
+        self.make_order(
+            scheduled_at=at_time(day, 11),
+            executor=employee,
+        )
+        response = self.client.get(
+            reverse("shop:dashboard"),
+            {
+                "view": "calendar",
+                "scale": "day",
+                "date": day.isoformat(),
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        timeline = response.context["timeline"]
+        self.assertEqual(timeline["mode"], "team")
+        columns = timeline["columns"]
+        names = {column["name"] for column in columns}
+        self.assertEqual(len(columns), 2)
+        self.assertIn("Второй мастер", names)
+        self.assertNotContains(response, "Без исполнителя")
+        self.assertNotContains(response, "tl-col--wide")
+        self.assertEqual(
+            sum(len(column["cards"]) for column in columns), 2
+        )
+        by_name = {column["name"]: column for column in columns}
+        second_slots = {
+            slot["time"]: slot
+            for slot in by_name["Второй мастер"]["slots"]
+        }
+        own_slots = {
+            slot["time"]: slot
+            for column in columns
+            if column["name"] != "Второй мастер"
+            for slot in column["slots"]
+        }
+        self.assertTrue(second_slots["10:00"]["url"])
+        self.assertFalse(second_slots["11:00"]["url"])
+        self.assertFalse(own_slots["10:00"]["url"])
+        self.assertTrue(own_slots["11:00"]["url"])
+
+        form_response = self.client.get(second_slots["10:00"]["url"])
+        self.assertEqual(form_response.status_code, 200)
+        self.assertEqual(
+            str(form_response.context["form"]["executor"].value()),
+            str(employee.pk),
+        )
+        self.assertEqual(
+            form_response.context["form"]
+            .initial["scheduled_at"]
+            .strftime("%Y-%m-%dT%H:%M"),
+            f"{day.isoformat()}T10:00",
+        )
+
     def test_multiple_masters_show_executor_select(self):
-        User.objects.create_user("second-master", password="StrongPass123")
+        employee = self.make_employee(name="Сотрудник")
         self.make_order(status=Order.STATUS_CONFIRMED)
         response = self.client.get(reverse("shop:dashboard"))
+        self.assertTrue(response.context["show_executor_select"])
+        self.assertEqual(len(response.context["executors"]), 2)
+        self.assertEqual(response.context["executors"][0]["name"], "Владелец")
         self.assertContains(response, "executor-form")
         self.assertContains(response, 'name="executor"')
         self.assertContains(response, "id_executor")
-        self.assertContains(response, "Мастер-исполнитель")
+        self.assertContains(response, "Владелец")
+        self.assertContains(response, employee.name)
+
+
+class ForceMajeureTests(ShopBase):
+    def workday(self):
+        day = timezone.localdate() + timedelta(days=1)
+        while day.weekday() >= 5:
+            day += timedelta(days=1)
+        return day
+
+    def slots_url(self):
+        return reverse(
+            "shop:available_slots",
+            kwargs={
+                "master_id": self.user.pk,
+                "service_id": self.service.pk,
+            },
+        )
+
+    def days_url(self):
+        return reverse(
+            "shop:available_days",
+            kwargs={
+                "master_id": self.user.pk,
+                "service_id": self.service.pk,
+            },
+        )
+
+    def test_close_day_blocks_slots_and_available_days(self):
+        day = self.workday()
+        response = self.client.post(
+            reverse("shop:day_close"),
+            {
+                "date": day.isoformat(),
+                "reason": ScheduleException.REASON_SICK,
+                "comment": "Заболел мастер",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        exception = ScheduleException.objects.get(
+            owner=self.user, date=day
+        )
+        self.assertTrue(exception.is_active)
+        self.assertEqual(exception.reason, ScheduleException.REASON_SICK)
+        self.assertEqual(exception.comment, "Заболел мастер")
+
+        slots = self.client.get(
+            self.slots_url(), {"date": day.isoformat()}
+        ).json()
+        self.assertEqual(slots["slots"], [])
+        self.assertIn("закрыт", slots["message"].casefold())
+
+        days = self.client.get(
+            self.days_url(), {"month": day.strftime("%Y-%m")}
+        ).json()
+        row = next(item for item in days["days"] if item["date"] == day.isoformat())
+        self.assertFalse(row["available"])
+        self.assertEqual(row["reason"], "День закрыт мастером")
+
+    def test_reopen_day_restores_slots(self):
+        day = self.workday()
+        ScheduleException.objects.create(
+            owner=self.user,
+            date=day,
+            reason=ScheduleException.REASON_FORCE,
+        )
+        self.assertEqual(
+            self.client.get(
+                self.slots_url(), {"date": day.isoformat()}
+            ).json()["slots"],
+            [],
+        )
+
+        response = self.client.post(
+            reverse("shop:day_reopen"), {"date": day.isoformat()}
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(
+            ScheduleException.objects.get(
+                owner=self.user, date=day
+            ).is_active
+        )
+        slots = self.client.get(
+            self.slots_url(), {"date": day.isoformat()}
+        ).json()
+        self.assertTrue(slots["slots"])
+
+    def test_force_majeure_modal_lists_active_orders(self):
+        day = self.workday()
+        order = self.make_order(scheduled_at=at_time(day, 10))
+        response = self.client.get(
+            reverse("shop:dashboard"),
+            {
+                "view": "calendar",
+                "scale": "day",
+                "date": day.isoformat(),
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(order, response.context["active_day_orders"])
+        active_order = response.context["active_day_orders"][0]
+        self.assertIn(order.client.short_name, active_order.cancel_message)
+        self.assertContains(response, "Отменить заявку")
+        self.assertContains(response, "Текст отмены")
+
+    def test_cancel_order_marks_cancelled_and_removes_from_board(self):
+        order = self.make_order(scheduled_at=local_at(0, 10))
+        response = self.client.post(
+            reverse("shop:order_cancel", kwargs={"pk": order.pk}),
+            {"reason": "Форс-мажор"},
+        )
+        self.assertEqual(response.status_code, 302)
+        order.refresh_from_db()
+        self.assertIsNotNone(order.cancelled_at)
+        self.assertEqual(order.cancelled_reason, "Форс-мажор")
+        dashboard = self.client.get(reverse("shop:dashboard"))
+        self.assertNotIn(order, dashboard.context["orders"])
+
+    def test_cancelled_order_frees_slot(self):
+        day = self.workday()
+        order = self.make_order(scheduled_at=at_time(day, 10))
+        before = self.client.get(
+            self.slots_url(), {"date": day.isoformat()}
+        ).json()["slots"]
+        self.assertNotIn("10:00", before)
+
+        self.client.post(
+            reverse("shop:order_cancel", kwargs={"pk": order.pk}),
+            {"reason": "Форс-мажор"},
+        )
+        after = self.client.get(
+            self.slots_url(), {"date": day.isoformat()}
+        ).json()["slots"]
+        self.assertIn("10:00", after)
 
 
 class DashboardOnboardingTests(ShopBase):
-    def test_dashboard_has_public_link_card(self):
+    def test_dashboard_has_sidebar_public_link_and_copy(self):
         response = self.client.get(reverse("shop:dashboard"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "/s/master/")
-        self.assertContains(response, "Скопировать ссылку")
-        self.assertContains(response, "Открыть страницу глазами клиента")
+        self.assertContains(response, "app-sidebar__copy")
+        self.assertContains(response, "Скопировать ссылку на запись")
+        self.assertNotContains(response, "Открыть страницу глазами клиента")
         self.assertContains(response, "Создать запись")
 
     def test_dashboard_without_services_shows_onboarding_button(self):
@@ -656,16 +1172,14 @@ class OrderCreateTests(ShopBase):
         self.assertEqual(order.duration_minutes, 90)
         self.assertIsNone(order.stage)
 
-    def test_create_order_with_two_executors(self):
-        second = User.objects.create_user(
-            "second-master", password="StrongPass123"
-        )
+    def test_create_order_with_employee(self):
+        employee = self.make_employee(name="Сотрудник")
         response = self.client.post(
             reverse("shop:order_create"),
             {
                 "client": self.client_obj.pk,
                 "service": self.service.pk,
-                "executor": second.pk,
+                "executor": employee.pk,
                 "scheduled_at": local_at(1, 15).strftime("%Y-%m-%dT%H:%M"),
                 "total_amount": "2500.00",
                 "work_details": "",
@@ -673,7 +1187,7 @@ class OrderCreateTests(ShopBase):
         )
         self.assertRedirects(response, reverse("shop:dashboard"))
         order = Order.objects.get(owner=self.user)
-        self.assertEqual(order.executor, second)
+        self.assertEqual(order.executor, employee)
 
     def test_total_amount_defaults_to_service_price(self):
         response = self.client.post(
@@ -738,9 +1252,9 @@ class OrderEditPayAdvanceTests(ShopBase):
         self.assertEqual(self.order.total_amount, Decimal("2500.00"))
         self.assertEqual(self.order.work_details, "Новые работы и материалы")
 
-    def test_order_edit_preserves_auto_executor_for_single_master(self):
+    def test_order_edit_keeps_owner_order_without_employees(self):
         Order.objects.filter(pk=self.order.pk).update(
-            status=Order.STATUS_CONFIRMED, executor=self.user
+            status=Order.STATUS_CONFIRMED
         )
         response = self.client.post(
             reverse("shop:order_edit", kwargs={"pk": self.order.pk}),
@@ -748,19 +1262,17 @@ class OrderEditPayAdvanceTests(ShopBase):
         )
         self.assertEqual(response.status_code, 200)
         self.order.refresh_from_db()
-        self.assertEqual(self.order.executor, self.user)
+        self.assertIsNone(self.order.executor)
 
-    def test_order_edit_assigns_executor_with_multiple_masters(self):
-        second = User.objects.create_user(
-            "second-master", password="StrongPass123"
-        )
+    def test_order_edit_assigns_executor_with_employee(self):
+        employee = self.make_employee(name="Сотрудник")
         response = self.client.post(
             reverse("shop:order_edit", kwargs={"pk": self.order.pk}),
-            self.edit_payload(executor=second.pk),
+            self.edit_payload(executor=employee.pk),
         )
         self.assertEqual(response.status_code, 200)
         self.order.refresh_from_db()
-        self.assertEqual(self.order.executor, second)
+        self.assertEqual(self.order.executor, employee)
 
     def test_order_edit_changes_service_snapshot(self):
         second = Service.objects.create(
@@ -845,9 +1357,9 @@ class OrderEditPayAdvanceTests(ShopBase):
         self.assertEqual(response.json()["status_label"], "Подтверждено")
         self.order.refresh_from_db()
         self.assertEqual(self.order.status, Order.STATUS_CONFIRMED)
-        self.assertEqual(self.order.executor, self.user)
+        self.assertIsNone(self.order.executor)
 
-    def test_advance_to_in_progress_assigns_single_master(self):
+    def test_advance_to_in_progress_keeps_owner(self):
         Order.objects.filter(pk=self.order.pk).update(
             status=Order.STATUS_CONFIRMED
         )
@@ -855,10 +1367,10 @@ class OrderEditPayAdvanceTests(ShopBase):
         self.assertEqual(response.status_code, 200)
         self.order.refresh_from_db()
         self.assertEqual(self.order.status, Order.STATUS_IN_PROGRESS)
-        self.assertEqual(self.order.executor, self.user)
+        self.assertIsNone(self.order.executor)
 
-    def test_advance_does_not_auto_assign_with_multiple_masters(self):
-        User.objects.create_user("second-master", password="StrongPass123")
+    def test_advance_does_not_auto_assign_with_employees(self):
+        self.make_employee()
         response = self.advance()
         self.assertEqual(response.status_code, 200)
         self.order.refresh_from_db()
@@ -875,7 +1387,7 @@ class OrderEditPayAdvanceTests(ShopBase):
             self.assertEqual(response.status_code, 200)
             self.order.refresh_from_db()
             self.assertEqual(self.order.status, expected)
-            self.assertEqual(self.order.executor, self.user)
+            self.assertIsNone(self.order.executor)
 
         # На этапе «К оплате» обычный перевод запрещён.
         response = self.advance()
@@ -1016,17 +1528,17 @@ class OrderEditPayAdvanceTests(ShopBase):
         self.assertEqual(response.status_code, 404)
 
     def test_executor_can_be_assigned_and_cleared(self):
-        other = User.objects.create_user("executor", password="StrongPass123")
+        employee = self.make_employee(name="Сотрудник")
         response = self.client.post(
             reverse("shop:order_executor", kwargs={"pk": self.order.pk}),
-            {"executor": other.pk},
+            {"executor": employee.pk},
             HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["ok"])
         self.order.refresh_from_db()
-        self.assertEqual(self.order.executor, other)
-        self.assertEqual(self.order.executor_name, other.username)
+        self.assertEqual(self.order.executor, employee)
+        self.assertEqual(self.order.executor_name, employee.name)
 
         response = self.client.post(
             reverse("shop:order_executor", kwargs={"pk": self.order.pk}),
@@ -2171,7 +2683,6 @@ class AnalyticsTests(ShopBase):
     def test_today_finance_and_top_services(self):
         self.make_order(
             status=Order.STATUS_DONE,
-            executor=self.user,
             scheduled_at=local_at(0, 10),
             total_amount=Decimal("2000.00"),
             paid_amount=Decimal("2000.00"),
@@ -2200,7 +2711,6 @@ class AnalyticsTests(ShopBase):
             service=second,
             service_name=second.name,
             status=Order.STATUS_DONE,
-            executor=self.user,
             scheduled_at=local_at(0, 13),
             total_amount=Decimal("5000.00"),
             paid_amount=Decimal("5000.00"),
@@ -2345,8 +2855,11 @@ class SeedDemoTests(TestCase):
         self.assertTrue(
             Order.objects.filter(owner=user, status=Order.STATUS_TO_PAY).exists()
         )
-        self.assertTrue(
-            Order.objects.filter(owner=user, executor=user).exists()
+        self.assertFalse(Employee.objects.filter(owner=user).exists())
+        self.assertFalse(
+            Order.objects.filter(
+                owner=user, executor__isnull=False
+            ).exists()
         )
         stages = PipelineStage.objects.filter(owner=user).order_by("order", "id")
         self.assertEqual(stages.count(), 5)

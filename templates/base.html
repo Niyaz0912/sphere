@@ -14,46 +14,69 @@
 <body class="app-body">
 <a class="skip-link" href="#main">К содержимому</a>
 
-<header class="app-header">
-  <div class="container app-header__inner">
-    <a class="brand" href="{% url 'home' %}">
-      {% include "partials/logo.html" with size="36" show_text=True %}
-    </a>
-
-    {% if user.is_authenticated %}
-      <button class="app-burger" type="button" data-bs-toggle="collapse" data-bs-target="#appNav"
-              aria-controls="appNav" aria-expanded="false" aria-label="Открыть меню">
-        <span></span><span></span><span></span>
+{% if user.is_authenticated %}
+<div class="app-shell">
+  <aside class="app-sidebar" id="appSidebar" aria-label="Навигация кабинета">
+    <div class="app-sidebar__head">
+      <a class="brand brand--sidebar" href="{% url 'home' %}">
+        {% include "partials/logo.html" with size="34" show_text=True %}
+      </a>
+      <button class="app-sidebar__close" type="button" data-sidebar-close
+              aria-label="Закрыть меню">
+        <span></span><span></span>
       </button>
+    </div>
 
-      {% with app=request.resolver_match.app_name name=request.resolver_match.url_name %}
-      <nav class="collapse app-nav" id="appNav" aria-label="Основная навигация">
-        <a class="app-nav__link {% if name == 'dashboard' %}is-active{% endif %}" href="{% url 'shop:dashboard' %}">
-          {% svg_icon "dashboard" 17 %}<span>Рабочий стол</span>
-        </a>
-        <a class="app-nav__link {% if app == 'core' and name != 'settings' %}is-active{% endif %}" href="{% url 'core:client_list' %}">
-          {% svg_icon "users" 17 %}<span>Клиенты</span>
-        </a>
-        <a class="app-nav__link {% if name == 'services' or name == 'service_import' %}is-active{% endif %}" href="{% url 'shop:services' %}">
-          {% svg_icon "tools" 17 %}<span>Услуги</span>
-        </a>
-        <a class="app-nav__link {% if name == 'promos' %}is-active{% endif %}" href="{% url 'shop:promos' %}">
-          {% svg_icon "tag" 17 %}<span>Акции</span>
-        </a>
-        <a class="app-nav__link {% if name == 'analytics' %}is-active{% endif %}" href="{% url 'shop:analytics' %}">
-          {% svg_icon "chart" 17 %}<span>Аналитика</span>
-        </a>
-        <a class="app-nav__link {% if name == 'settings' %}is-active{% endif %}" href="{% url 'settings' %}">
-          {% svg_icon "settings" 17 %}<span>Настройки</span>
-        </a>
-      </nav>
+    {% with app=request.resolver_match.app_name name=request.resolver_match.url_name %}
+    <nav class="app-sidebar__nav" aria-label="Основная навигация">
+      <a class="app-sidebar__link {% if name == 'dashboard' and request.GET.view != 'list' %}is-active{% endif %}"
+         href="{% url 'shop:dashboard' %}" data-sidebar-section="dashboard">
+        {% svg_icon "dashboard" 17 %}<span>Рабочий стол</span>
+      </a>
+      <a class="app-sidebar__link {% if name == 'dashboard' and request.GET.view == 'list' %}is-active{% endif %}"
+         href="{% url 'shop:dashboard' %}?view=list&amp;filter=active" data-sidebar-section="orders">
+        {% svg_icon "list" 17 %}<span>Заказы</span>
+      </a>
+      <a class="app-sidebar__link {% if name == 'services' or name == 'service_import' %}is-active{% endif %}"
+         href="{% url 'shop:services' %}">
+        {% svg_icon "tools" 17 %}<span>Услуги</span>
+      </a>
+      <a class="app-sidebar__link {% if app == 'core' and name != 'settings' %}is-active{% endif %}"
+         href="{% url 'core:client_list' %}">
+        {% svg_icon "users" 17 %}<span>Клиенты</span>
+      </a>
+      <a class="app-sidebar__link {% if name == 'promos' %}is-active{% endif %}"
+         href="{% url 'shop:promos' %}">
+        {% svg_icon "tag" 17 %}<span>Акции</span>
+      </a>
+      <a class="app-sidebar__link {% if name == 'analytics' %}is-active{% endif %}"
+         href="{% url 'shop:analytics' %}">
+        {% svg_icon "chart" 17 %}<span>Аналитика</span>
+      </a>
+      <a class="app-sidebar__link {% if name == 'settings' %}is-active{% endif %}"
+         href="{% url 'settings' %}">
+        {% svg_icon "settings" 17 %}<span>Настройки</span>
+      </a>
+    </nav>
+    {% endwith %}
 
-      <div class="app-user">
-        {% if profile %}
-          <a class="btn btn-ghost btn-sm app-user__public" href="{{ profile.get_absolute_url }}">
+    {% block sidebar_extra %}{% endblock %}
+
+    <div class="app-sidebar__footer">
+      {% if profile %}
+        <div class="app-sidebar__public-row">
+          <a class="app-sidebar__public" href="{{ profile.get_absolute_url }}">
             {% svg_icon "external" 15 %}<span>Моя страница</span>
           </a>
-        {% endif %}
+          <button type="button" class="btn btn-icon btn-sm app-sidebar__copy js-copy"
+                  data-copy-text="{{ public_url }}"
+                  title="Скопировать ссылку на запись"
+                  aria-label="Скопировать ссылку на запись">
+            {% svg_icon "copy" 14 %}
+          </button>
+        </div>
+      {% endif %}
+      <div class="app-sidebar__user">
         <span class="user-chip" title="{{ user.get_username }}">
           <span class="user-chip__avatar">{{ profile.business_name|default:user.get_username|initials }}</span>
           <span class="user-chip__name">{{ profile.business_name|default:user.get_username }}</span>
@@ -63,47 +86,92 @@
           <button class="btn btn-outline-secondary btn-sm" type="submit">Выйти</button>
         </form>
       </div>
-      {% endwith %}
-    {% else %}
+    </div>
+  </aside>
+
+  <button class="app-sidebar-backdrop" type="button" data-sidebar-close
+          aria-label="Закрыть меню"></button>
+
+  <div class="app-main-wrap">
+    <header class="app-topbar">
+      <button class="app-sidebar-toggle" type="button" data-sidebar-toggle
+              aria-controls="appSidebar" aria-expanded="false" aria-label="Открыть меню">
+        <span></span><span></span><span></span>
+      </button>
+      <div class="app-topbar__title">
+        {% block header_title %}
+          {% with app=request.resolver_match.app_name name=request.resolver_match.url_name %}
+            {% if name == 'dashboard' %}Рабочий стол
+            {% elif name == 'services' or name == 'service_import' %}Услуги
+            {% elif name == 'analytics' %}Аналитика
+            {% elif name == 'settings' %}Настройки
+            {% elif name == 'promos' %}Акции
+            {% elif name == 'order_create' %}Новая запись
+            {% elif app == 'core' %}Клиенты
+            {% else %}Кабинет{% endif %}
+          {% endwith %}
+        {% endblock %}
+      </div>
+      <div class="app-topbar__actions">
+        {% block header_actions %}
+          {% if request.resolver_match.url_name != 'order_create' %}
+            <a class="btn btn-primary btn-sm" href="{% url 'shop:order_create' %}">
+              {% svg_icon "plus" 15 %} Создать запись
+            </a>
+          {% endif %}
+        {% endblock %}
+      </div>
+    </header>
+{% else %}
+  <header class="app-header app-header--guest">
+    <div class="container app-header__inner">
+      <a class="brand" href="{% url 'home' %}">
+        {% include "partials/logo.html" with size="36" show_text=True %}
+      </a>
       <div class="app-user app-user--guest">
         <a class="btn btn-ghost btn-sm" href="{% url 'login' %}">Войти</a>
         <a class="btn btn-primary btn-sm" href="{% url 'register' %}">Создать страницу</a>
       </div>
+    </div>
+  </header>
+{% endif %}
+
+  <main id="main" class="container app-main">
+    <noscript>
+      <div class="alert alert-warning" role="alert">
+        Для модальных окон, быстрого поиска и копирования текста нужен JavaScript.
+        Включите его и обновите страницу — основные страницы работают и без него.
+      </div>
+    </noscript>
+    {% if messages %}
+      <div class="messages mb-3">
+        {% for message in messages %}
+          <div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags|default:'info' }}{% endif %} alert-dismissible fade show" role="status">
+            {{ message }}
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Закрыть"></button>
+          </div>
+        {% endfor %}
+      </div>
     {% endif %}
-  </div>
-</header>
 
-<main id="main" class="container app-main">
-  <noscript>
-    <div class="alert alert-warning" role="alert">
-      Для модальных окон, быстрого поиска и копирования текста нужен JavaScript.
-      Включите его и обновите страницу — основные страницы работают и без него.
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="app-footer">
+    <div class="container app-footer__inner">
+      <span>Сфера · платформа онлайн-записи и CRM для бизнеса</span>
+      <span class="app-footer__links">
+        <a href="{% url 'home' %}">Главная</a>
+        <a href="{% url 'register' %}">Создать страницу бизнеса</a>
+        <a href="/admin/">Админка</a>
+      </span>
     </div>
-  </noscript>
-  {% if messages %}
-    <div class="messages mb-3">
-      {% for message in messages %}
-        <div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags|default:'info' }}{% endif %} alert-dismissible fade show" role="status">
-          {{ message }}
-          <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Закрыть"></button>
-        </div>
-      {% endfor %}
-    </div>
-  {% endif %}
+  </footer>
 
-  {% block content %}{% endblock %}
-</main>
-
-<footer class="app-footer">
-  <div class="container app-footer__inner">
-    <span>Сфера · платформа онлайн-записи и CRM для бизнеса</span>
-    <span class="app-footer__links">
-      <a href="{% url 'home' %}">Главная</a>
-      <a href="{% url 'register' %}">Создать страницу бизнеса</a>
-      <a href="/admin/">Админка</a>
-    </span>
+{% if user.is_authenticated %}
   </div>
-</footer>
+</div>
+{% endif %}
 
 <div id="flash-area" class="flash-area" role="status" aria-live="polite"></div>
 
@@ -112,4 +180,3 @@
 {% block scripts %}{% endblock %}
 </body>
 </html>
-

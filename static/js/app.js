@@ -1461,44 +1461,225 @@
         });
     });
 
-    // Переключение «Воронка / Список» без перезагрузки.
+    // Мобильный сайдбар кабинета.
+    var appSidebar = byId("appSidebar");
+    var sidebarBackdrop = document.querySelector(".app-sidebar-backdrop");
+    var sidebarToggles = document.querySelectorAll("[data-sidebar-toggle]");
+    var sidebarClosers = document.querySelectorAll("[data-sidebar-close]");
+    var mobileSidebar = window.matchMedia("(max-width: 991.98px)");
+
+    function setSidebar(open) {
+      if (!appSidebar) {
+        return;
+      }
+      appSidebar.classList.toggle("is-open", open);
+      if (sidebarBackdrop) {
+        sidebarBackdrop.classList.toggle("is-open", open);
+      }
+      document.body.classList.toggle("sidebar-open", open);
+      sidebarToggles.forEach(function (button) {
+        button.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+    }
+
+    sidebarToggles.forEach(function (button) {
+      button.addEventListener("click", function () {
+        setSidebar(!appSidebar.classList.contains("is-open"));
+      });
+    });
+    sidebarClosers.forEach(function (button) {
+      button.addEventListener("click", function () {
+        setSidebar(false);
+      });
+    });
+    if (appSidebar) {
+      appSidebar.querySelectorAll("a").forEach(function (link) {
+        link.addEventListener("click", function () {
+          if (mobileSidebar.matches) {
+            setSidebar(false);
+          }
+        });
+      });
+      appSidebar.querySelectorAll('[data-bs-toggle="modal"]').forEach(function (button) {
+        button.addEventListener("click", function () {
+          if (mobileSidebar.matches) {
+            setSidebar(false);
+          }
+        });
+      });
+    }
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && appSidebar && appSidebar.classList.contains("is-open")) {
+        setSidebar(false);
+      }
+    });
+    if (mobileSidebar.addEventListener) {
+      mobileSidebar.addEventListener("change", function (event) {
+        if (!event.matches) {
+          setSidebar(false);
+        }
+      });
+    }
+
+    // Переключение «Воронка / Список / Календарь» и масштаба календаря
+    // без перезагрузки: все представления уже отрендерены на странице.
     var viewLinks = document.querySelectorAll("[data-view-switch]");
+    var scaleLinks = document.querySelectorAll("[data-calendar-scale]");
+    var calendarPanes = document.querySelectorAll(".calendar-pane");
+    var calendarNavs = document.querySelectorAll("[data-calendar-nav]");
+    var kanban = byId("kanban-view");
+    var list = byId("list-view");
+    var calendarView = byId("calendar-view");
+    var dashboardSummary = byId("dashboard-summary");
+    var boardToolbar = byId("board-toolbar");
+    var calendarControls = byId("calendar-controls");
+    var listFilters = byId("list-filters");
+
+    function currentCalendarScale() {
+      var active = document.querySelector("[data-calendar-scale].is-active");
+      return active ? active.getAttribute("data-calendar-scale") : "month";
+    }
+
+    function currentCalendarDate() {
+      var input = document.querySelector("[data-calendar-date]");
+      return input ? input.value : "";
+    }
+
+    function applyCalendarScale(scale) {
+      scaleLinks.forEach(function (item) {
+        var active = item.getAttribute("data-calendar-scale") === scale;
+        item.classList.toggle("is-active", active);
+        item.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      calendarPanes.forEach(function (pane) {
+        var own = pane.id.replace("calendar-", "").replace("-view", "");
+        pane.hidden = own !== scale;
+      });
+      calendarNavs.forEach(function (nav) {
+        nav.hidden = nav.getAttribute("data-calendar-nav") !== scale;
+      });
+    }
+
+    function applyDashboardMode(mode, scale, updateUrl) {
+      if (!kanban || !list) {
+        return;
+      }
+      var calendar = mode === "calendar";
+      var chosenScale = scale || currentCalendarScale();
+      kanban.hidden = mode !== "kanban";
+      list.hidden = mode !== "list";
+      if (calendarView) {
+        calendarView.hidden = !calendar;
+      }
+      if (dashboardSummary) {
+        dashboardSummary.hidden = calendar;
+      }
+      if (boardToolbar) {
+        boardToolbar.hidden = calendar;
+        boardToolbar.classList.toggle(
+          "board-toolbar--empty",
+          mode !== "list"
+        );
+      }
+      if (listFilters) {
+        listFilters.hidden = mode !== "list";
+      }
+      if (calendarControls) {
+        calendarControls.hidden = !calendar;
+      }
+      viewLinks.forEach(function (item) {
+        var active = item.getAttribute("data-view-switch") === mode;
+        item.classList.toggle("is-active", active);
+        item.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      if (calendar) {
+        applyCalendarScale(chosenScale);
+      }
+
+      var pageTitle = document.querySelector(".app-topbar__title");
+      var title = mode === "list"
+        ? "Заказы"
+        : (calendar ? "Календарь" : "Рабочий стол");
+      if (pageTitle) {
+        pageTitle.textContent = title;
+      }
+      document.title = title + " — Сфера";
+
+      var activeSection = mode === "list" ? "orders" : "dashboard";
+      document.querySelectorAll("[data-sidebar-section]").forEach(function (item) {
+        item.classList.toggle(
+          "is-active",
+          item.getAttribute("data-sidebar-section") === activeSection
+        );
+      });
+
+      if (!updateUrl) {
+        return;
+      }
+      try {
+        var url = new URL(window.location.href);
+        url.searchParams.set("view", mode);
+        if (calendar) {
+          url.searchParams.set("scale", chosenScale);
+          var selected = currentCalendarDate();
+          if (selected) {
+            url.searchParams.set("date", selected);
+          }
+        } else {
+          url.searchParams.delete("scale");
+          url.searchParams.delete("date");
+        }
+        window.history.replaceState(null, "", url);
+      } catch (error) {
+        /* старые браузеры — просто без обновления адреса */
+      }
+    }
+
     viewLinks.forEach(function (link) {
       link.addEventListener("click", function (event) {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
           return;
         }
-        var kanban = byId("kanban-view");
-        var list = byId("list-view");
-        if (!kanban || !list) {
+        var mode = link.getAttribute("data-view-switch");
+        if (!kanban || !list || (mode === "calendar" && !calendarView)) {
           return;
         }
         event.preventDefault();
-        var mode = link.getAttribute("data-view-switch");
-        var showKanban = mode === "kanban";
-        kanban.hidden = !showKanban;
-        list.hidden = showKanban;
-
-        viewLinks.forEach(function (item) {
-          var active = item.getAttribute("data-view-switch") === mode;
-          item.classList.toggle("is-active", active);
-          item.setAttribute("aria-selected", active ? "true" : "false");
-        });
-
-        var filters = byId("list-filters");
-        if (filters) {
-          filters.hidden = showKanban;
-        }
-
-        try {
-          var url = new URL(window.location.href);
-          url.searchParams.set("view", mode);
-          if (!url.searchParams.get("filter")) {
-            url.searchParams.set("filter", "active");
+        var scale = "month";
+        if (mode === "calendar") {
+          try {
+            var linkUrl = new URL(link.href, window.location.origin);
+            scale = linkUrl.searchParams.get("scale") || currentCalendarScale();
+          } catch (error) {
+            scale = currentCalendarScale();
           }
-          window.history.replaceState(null, "", url);
-        } catch (error) {
-          /* старые браузеры — просто без обновления адреса */
+        }
+        applyDashboardMode(mode, scale, true);
+      });
+    });
+
+    scaleLinks.forEach(function (link) {
+      link.addEventListener("click", function (event) {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+          return;
+        }
+        if (!calendarView) {
+          return;
+        }
+        event.preventDefault();
+        applyDashboardMode(
+          "calendar",
+          link.getAttribute("data-calendar-scale") || "month",
+          true
+        );
+      });
+    });
+
+    // Автопереход к выбранной дате. Кнопка «Показать» больше не нужна.
+    document.querySelectorAll("[data-calendar-date]").forEach(function (input) {
+      input.addEventListener("change", function () {
+        if (input.form) {
+          input.form.submit();
         }
       });
     });

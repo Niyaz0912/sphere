@@ -14,7 +14,7 @@ from threading import Lock
 from django.db import transaction
 from django.utils import timezone
 
-from core.models import Client, MasterProfile
+from core.models import Client, MasterProfile, ScheduleException
 from .models import Order, Service
 
 SLOT_STEP_MINUTES = 15
@@ -228,6 +228,16 @@ def _overbook_count(orders: list[Order]) -> int:
     return sum(1 for order in orders if order.is_overbook)
 
 
+def get_closed_day(owner, day: date):
+    return ScheduleException.objects.filter(
+        owner=owner, date=day, is_active=True
+    ).first()
+
+
+def is_day_closed(owner, day: date) -> bool:
+    return get_closed_day(owner, day) is not None
+
+
 def get_orders_for_day(owner, day: date) -> list[Order]:
     start, end = _day_bounds(day)
     return list(
@@ -235,6 +245,7 @@ def get_orders_for_day(owner, day: date) -> list[Order]:
             owner=owner,
             scheduled_at__gte=start,
             scheduled_at__lt=end,
+            cancelled_at__isnull=True,
         ).select_related("service")
     )
 
@@ -249,6 +260,8 @@ def get_slots_for_day(
 ) -> list[Slot]:
     today = timezone.localdate()
     if day < today or day > today + timedelta(days=MAX_BOOKING_DAYS):
+        return []
+    if is_day_closed(profile.user, day):
         return []
     if not profile.is_working_day(day):
         return []
@@ -331,11 +344,21 @@ def get_available_days(
             owner=profile.user,
             scheduled_at__gte=start,
             scheduled_at__lt=end,
+            cancelled_at__isnull=True,
         ).select_related("service")
     )
     grouped: dict[date, list[Order]] = defaultdict(list)
     for order in orders:
         grouped[timezone.localtime(order.scheduled_at).date()].append(order)
+
+    closed_dates = set(
+        ScheduleException.objects.filter(
+            owner=profile.user,
+            date__gte=first,
+            date__lt=next_month,
+            is_active=True,
+        ).values_list("date", flat=True)
+    )
 
     today = timezone.localdate()
     last_day = today + timedelta(days=MAX_BOOKING_DAYS)
@@ -348,6 +371,8 @@ def get_available_days(
             reason = "Прошедшая дата"
         elif cursor > last_day:
             reason = "Слишком далеко"
+        elif cursor in closed_dates:
+            reason = "День закрыт мастером"
         elif not profile.is_working_day(cursor):
             reason = "Выходной"
         elif service.is_express and _overbook_count(grouped[cursor]) >= limit:
@@ -382,6 +407,11 @@ def validate_booking(
         raise BookingError("Услуга не принадлежит этому мастеру.")
     if not service.is_active:
         raise BookingError("Эта услуга сейчас недоступна для записи.")
+    local_day = timezone.localtime(scheduled_at).date()
+    if is_day_closed(profile.user, local_day):
+        raise BookingError(
+            "Этот день закрыт мастером. Выберите другую дату."
+        )
     slot = get_slot_for_start(profile, service, scheduled_at)
     if slot is None:
         raise BookingError(
@@ -423,6 +453,10 @@ def create_booking(
                 raise BookingError("Услуга недоступна для записи.") from error
 
             day = timezone.localtime(scheduled_at).date()
+            if is_day_closed(owner, day):
+                raise BookingError(
+                    "Этот день закрыт мастером. Выберите другую дату."
+                )
             start, end = _day_bounds(day)
             orders = list(
                 Order.objects.select_for_update()
@@ -430,6 +464,7 @@ def create_booking(
                     owner=owner,
                     scheduled_at__gte=start,
                     scheduled_at__lt=end,
+                    cancelled_at__isnull=True,
                 )
                 .select_related("service")
             )

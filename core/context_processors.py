@@ -12,5 +12,10 @@ def sfera(request):
         profile = MasterProfile.for_user(user)
     return {
         "profile": profile,
+        "public_url": (
+            request.build_absolute_uri(profile.get_absolute_url())
+            if profile is not None
+            else ""
+        ),
         "asset_version": getattr(settings, "ASSET_VERSION", "1"),
     }

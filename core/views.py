@@ -9,7 +9,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from shop import scheduling
-from shop.models import Order, PipelineStage, PromoOffer, Service
+from shop.models import Employee, Order, PipelineStage, PromoOffer, Service
 
 from .forms import ClientForm, MasterProfileForm, PublicBookingForm, RegisterForm
 from .models import Client, MasterProfile
@@ -120,18 +120,25 @@ def client_detail(request, pk):
     client = get_object_or_404(Client, pk=pk, owner=request.user)
     orders = list(
         client.orders.select_related(
-            "service", "executor", "executor__master_profile"
+            "service", "executor", "owner__master_profile"
         ).order_by("-scheduled_at", "-created_at")
     )
     total_paid = sum((order.paid_amount for order in orders), start=0)
     total_billed = sum((order.total_amount for order in orders), start=0)
-    completed = [order for order in orders if order.status == Order.STATUS_DONE]
+    active_orders = [order for order in orders if not order.is_cancelled]
+    completed = [
+        order for order in active_orders if order.status == Order.STATUS_DONE
+    ]
     to_pay_orders = [
-        order for order in orders if order.status == Order.STATUS_TO_PAY
+        order
+        for order in active_orders
+        if order.status == Order.STATUS_TO_PAY
     ]
     now = timezone.now()
     past_visits = [
-        order.scheduled_at for order in orders if order.scheduled_at <= now
+        order.scheduled_at
+        for order in active_orders
+        if order.scheduled_at <= now
     ]
     last_visit = max(past_visits) if past_visits else None
 
@@ -331,6 +338,47 @@ def settings_view(request):
                 messages.success(request, f"Этап удалён: {name}")
             return redirect("settings")
 
+        elif action == "employee_add":
+            name = (request.POST.get("name") or "").strip()
+            role = (request.POST.get("role") or "").strip()
+            if not name:
+                messages.error(request, "Введите имя сотрудника.")
+            else:
+                employee = Employee.objects.create(
+                    owner=request.user,
+                    name=name[:120],
+                    role=role[:80],
+                )
+                messages.success(request, f"Сотрудник добавлен: {employee.name}")
+            return redirect("settings")
+
+        elif action == "employee_update":
+            employee = Employee.objects.filter(
+                pk=request.POST.get("employee_id"),
+                owner=request.user,
+            ).first()
+            name = (request.POST.get("name") or "").strip()
+            role = (request.POST.get("role") or "").strip()
+            if employee is None:
+                messages.error(request, "Сотрудник не найден.")
+            elif not name:
+                messages.error(request, "Имя сотрудника не может быть пустым.")
+            else:
+                employee.name = name[:120]
+                employee.role = role[:80]
+                employee.is_active = request.POST.get("is_active") == "on"
+                employee.save(
+                    update_fields=["name", "role", "is_active"]
+                )
+                if not Employee.objects.filter(
+                    owner=request.user, is_active=True
+                ).exists():
+                    Order.objects.filter(
+                        owner=request.user, executor__isnull=False
+                    ).update(executor=None)
+                messages.success(request, "Сотрудник обновлён.")
+            return redirect("settings")
+
         elif action == "load_template":
             key = request.POST.get("template") or ""
             if key not in PipelineStage.TEMPLATES:
@@ -351,6 +399,11 @@ def settings_view(request):
     stages = list(
         PipelineStage.objects.filter(owner=request.user).order_by("order", "id")
     )
+    employees = list(
+        Employee.objects.filter(owner=request.user).order_by(
+            "-is_active", "name", "id"
+        )
+    )
     return render(
         request,
         "core/settings.html",
@@ -358,6 +411,7 @@ def settings_view(request):
             "profile": profile,
             "form": form,
             "stages": stages,
+            "employees": employees,
             "colors": PipelineStage.COLORS,
             "templates": PipelineStage.TEMPLATES,
             "public_url": request.build_absolute_uri(profile.get_absolute_url()),

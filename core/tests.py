@@ -14,10 +14,17 @@ from django.urls import reverse
 from django.utils import timezone
 from PIL import Image
 
-from shop.models import Order, PipelineStage, PromoOffer, Service, ServicePhoto
+from shop.models import (
+    Employee,
+    Order,
+    PipelineStage,
+    PromoOffer,
+    Service,
+    ServicePhoto,
+)
 
 from .forms import PublicBookingForm
-from .models import Client, MasterProfile, unique_slug_for
+from .models import Client, MasterProfile, ScheduleException, unique_slug_for
 
 User = get_user_model()
 
@@ -481,6 +488,63 @@ class SettingsTests(TestCase):
         self.assertContains(response, "Быстрые услуги")
         self.assertContains(response, "Показывать страницу в каталоге на главной Сферы")
 
+    def test_employee_add_update_and_hide(self):
+        response = self.client.post(
+            reverse("settings"),
+            {
+                "action": "employee_add",
+                "name": "Анна",
+                "role": "Мастер",
+            },
+        )
+        self.assertRedirects(response, reverse("settings"))
+        employee = Employee.objects.get(owner=self.user)
+        self.assertEqual(employee.name, "Анна")
+        self.assertEqual(employee.role, "Мастер")
+        self.assertTrue(employee.is_active)
+
+        client = Client.objects.create(
+            owner=self.user, name="Клиент", phone="+7 900 000-00-01"
+        )
+        order = Order.objects.create(
+            owner=self.user,
+            client=client,
+            scheduled_at=local_at(1),
+            total_amount=Decimal("1000.00"),
+            executor=employee,
+        )
+
+        response = self.client.post(
+            reverse("settings"),
+            {
+                "action": "employee_update",
+                "employee_id": employee.pk,
+                "name": "Анна Петрова",
+                "role": "Топ-мастер",
+                "is_active": "",
+            },
+        )
+        self.assertRedirects(response, reverse("settings"))
+        employee.refresh_from_db()
+        self.assertEqual(employee.name, "Анна Петрова")
+        self.assertEqual(employee.role, "Топ-мастер")
+        self.assertFalse(employee.is_active)
+        order.refresh_from_db()
+        self.assertIsNone(order.executor)
+
+        self.client.post(
+            reverse("settings"),
+            {
+                "action": "employee_update",
+                "employee_id": employee.pk,
+                "name": "Анна Петрова",
+                "role": "Топ-мастер",
+                "is_active": "on",
+            },
+        )
+        employee.refresh_from_db()
+        self.assertTrue(employee.is_active)
+
     def test_profile_update(self):
         response = self.client.post(reverse("settings"), self.profile_payload())
         self.assertRedirects(response, reverse("settings"))
@@ -818,6 +882,33 @@ class PublicPageTests(TestCase):
         self.assertEqual(order.payment_method, Order.PAYMENT_NONE)
         self.assertEqual(order.duration_minutes, 120)
         self.assertFalse(order.is_overbook)
+
+    def test_closed_day_blocks_public_booking(self):
+        day = timezone.localdate() + timedelta(days=1)
+        ScheduleException.objects.create(
+            owner=self.user,
+            date=day,
+            reason=ScheduleException.REASON_SICK,
+        )
+        response = self.client.post(self.url, self.booking_payload())
+        self.assertEqual(response.status_code, 200)
+        error = response.context["form"].errors["scheduled_at"][0]
+        self.assertIn("закрыт", error.casefold())
+        self.assertFalse(Order.objects.filter(owner=self.user).exists())
+
+    def test_reopened_day_allows_public_booking(self):
+        day = timezone.localdate() + timedelta(days=1)
+        exception = ScheduleException.objects.create(
+            owner=self.user,
+            date=day,
+            reason=ScheduleException.REASON_SICK,
+        )
+        exception.is_active = False
+        exception.save(update_fields=["is_active"])
+
+        response = self.client.post(self.url, self.booking_payload())
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(Order.objects.filter(owner=self.user).exists())
 
     def test_booking_during_lunch_is_rejected(self):
         lunch = local_at(1, 13, 30).strftime("%Y-%m-%dT%H:%M")
