@@ -6999,3 +6999,89 @@ a.public-meta__item:hover {
     min-width: 700px;
   }
 }
+
+/* Прошедшие дни: история остаётся доступной, но визуально приглушена. */
+.cal-day.is-past {
+  opacity: .82;
+}
+
+.cal-day.is-past .cal-day__num,
+.cal-day.is-past .cal-day__load,
+.cal-day.is-past .cal-day__meta {
+  color: #6B7280;
+}
+
+.cal-day.is-past.cal-day--free {
+  border-top-color: #6F8C7D;
+  background: #E9EEEB;
+}
+
+.cal-day.is-past.cal-day--free .cal-day__load {
+  color: #5C7568;
+}
+
+.cal-day.is-past.cal-day--partial {
+  border-top-color: #A98B5E;
+  background: #F0ECE4;
+}
+
+.cal-day.is-past.cal-day--partial .cal-day__load {
+  color: #7D6948;
+}
+
+.cal-day.is-past.cal-day--full {
+  border-top-color: #A26F6F;
+  background: #EEE7E7;
+}
+
+.cal-day.is-past.cal-day--full .cal-day__load {
+  color: #7E5A5A;
+}
+
+.cal-day.is-past.cal-day--blocked {
+  border-top-color: #7B5563;
+  background: #EBE5E7;
+}
+
+.cal-day.is-past.cal-day--blocked .cal-day__load {
+  color: #6B4553;
+}
+
+.cal-day.is-past.cal-day--off {
+  border-top-color: #CBD5E1;
+  background: #F1F2F3;
+}
+
+.tl-col--past {
+  opacity: .78;
+}
+
+.tl-col--past .tl-col__head {
+  filter: saturate(.45);
+}
+
+.tl-col--past .tl-body {
+  background: #F7F8F8;
+}
+
+.tl-col--past.tl-col--load-free .tl-col__head {
+  border-top-color: #6F8C7D;
+}
+
+.tl-col--past.tl-col--load-partial .tl-col__head {
+  border-top-color: #A98B5E;
+}
+
+.tl-col--past.tl-col--load-full .tl-col__head {
+  border-top-color: #A26F6F;
+}
+
+.tl-col--past.tl-col--load-blocked .tl-col__head {
+  border-top-color: #7B5563;
+}
+
+@media (hover: none) {
+  .tl-slot__plus {
+    opacity: .45;
+  }
+}

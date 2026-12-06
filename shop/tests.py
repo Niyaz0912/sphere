@@ -656,6 +656,45 @@ class DashboardTests(ShopBase):
         self.assertFalse(days[blocked_day]["show_book"])
         self.assertIn("scale=day", days[free_day]["day_url"])
 
+    def test_calendar_past_days_have_no_quick_add(self):
+        past_day = timezone.localdate() - timedelta(days=1)
+        while past_day.weekday() >= 5:
+            past_day -= timedelta(days=1)
+        month_response = self.client.get(
+            reverse("shop:dashboard"),
+            {
+                "view": "calendar",
+                "scale": "month",
+                "date": past_day.isoformat(),
+            },
+        )
+        self.assertEqual(month_response.status_code, 200)
+        self.assertContains(month_response, "is-past")
+        self.assertContains(month_response, "cal-day__open")
+        self.assertNotContains(month_response, "cal-day__plus")
+
+        week_response = self.client.get(
+            reverse("shop:dashboard"),
+            {
+                "view": "calendar",
+                "scale": "week",
+                "date": past_day.isoformat(),
+            },
+        )
+        self.assertContains(week_response, "tl-col--past")
+        self.assertNotContains(week_response, "tl-slot__plus")
+
+        day_response = self.client.get(
+            reverse("shop:dashboard"),
+            {
+                "view": "calendar",
+                "scale": "day",
+                "date": past_day.isoformat(),
+            },
+        )
+        self.assertContains(day_response, "tl-col--past")
+        self.assertNotContains(day_response, "tl-slot__plus")
+
     def test_calendar_day_weekend_is_empty(self):
         saturday = self.workday() + timedelta(days=5)
         response = self.client.get(
@@ -1148,6 +1187,54 @@ class OrderCreateTests(ShopBase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Новая запись")
         self.assertContains(response, "Иван Петров")
+        scheduled_field = response.context["form"].fields["scheduled_at"]
+        self.assertIn("min", scheduled_field.widget.attrs)
+        self.assertTrue(
+            scheduled_field.widget.attrs["min"].startswith(
+                timezone.localdate().isoformat()
+            )
+        )
+
+    def test_create_order_rejects_past_date(self):
+        past = timezone.localtime() - timedelta(days=1)
+        response = self.client.post(
+            reverse("shop:order_create"),
+            {
+                "client": self.client_obj.pk,
+                "service": self.service.pk,
+                "scheduled_at": past.strftime("%Y-%m-%dT%H:%M"),
+                "total_amount": "2500.00",
+                "work_details": "",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            "scheduled_at", response.context["form"].errors
+        )
+        self.assertContains(response, "прошлом")
+        self.assertFalse(Order.objects.filter(owner=self.user).exists())
+
+    def test_create_order_rejects_past_time_today(self):
+        past = timezone.localtime() - timedelta(hours=1)
+        response = self.client.post(
+            reverse("shop:order_create"),
+            {
+                "client": self.client_obj.pk,
+                "service": self.service.pk,
+                "scheduled_at": past.strftime("%Y-%m-%dT%H:%M"),
+                "total_amount": "2500.00",
+                "work_details": "",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        errors = response.context["form"].errors["scheduled_at"]
+        self.assertTrue(
+            any(
+                "прошл" in str(error).lower()
+                for error in errors
+            )
+        )
+        self.assertFalse(Order.objects.filter(owner=self.user).exists())
 
     def test_create_order(self):
         response = self.client.post(
@@ -1251,6 +1338,25 @@ class OrderEditPayAdvanceTests(ShopBase):
         self.assertEqual(self.order.status, Order.STATUS_NEW)
         self.assertEqual(self.order.total_amount, Decimal("2500.00"))
         self.assertEqual(self.order.work_details, "Новые работы и материалы")
+
+    def test_order_edit_allows_past_scheduled_at(self):
+        self.order.scheduled_at = local_at(-2, 15)
+        self.order.save(update_fields=["scheduled_at"])
+        response = self.client.post(
+            reverse("shop:order_edit", kwargs={"pk": self.order.pk}),
+            self.edit_payload(
+                scheduled_at=self.order.scheduled_at.strftime(
+                    "%Y-%m-%dT%H:%M"
+                )
+            ),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["ok"])
+        self.order.refresh_from_db()
+        self.assertEqual(
+            timezone.localtime(self.order.scheduled_at),
+            timezone.localtime(local_at(-2, 15)),
+        )
 
     def test_order_edit_keeps_owner_order_without_employees(self):
         Order.objects.filter(pk=self.order.pk).update(

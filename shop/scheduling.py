@@ -61,6 +61,51 @@ def _at(day: date, clock: time) -> datetime:
     )
 
 
+def _aware_or_current(value: datetime) -> datetime:
+    if timezone.is_naive(value):
+        return timezone.make_aware(
+            value, timezone.get_current_timezone()
+        )
+    return value
+
+
+def ensure_future_booking(
+    scheduled_at: datetime, *, now: datetime | None = None
+) -> None:
+    """Не даёт создать новую запись в прошлом.
+
+    Проверка используется и публичной записью, и CRM-формой. Для
+    редактирования уже существующего заказа она не применяется.
+    """
+    scheduled_at = _aware_or_current(scheduled_at)
+    current = now or timezone.now()
+    
+    # Округляем до 15-минутных интервалов
+    scheduled_local = timezone.localtime(scheduled_at)
+    current_local = timezone.localtime(current)
+    
+    scheduled_rounded = scheduled_local.replace(
+        minute=(scheduled_local.minute // 15) * 15, 
+        second=0, 
+        microsecond=0
+    )
+    current_rounded = current_local.replace(
+        minute=(current_local.minute // 15) * 15, 
+        second=0, 
+        microsecond=0
+    )
+    
+    if scheduled_local.date() < current_local.date():
+        raise BookingError(
+            "Нельзя записаться на прошедшую дату. "
+            "Выберите сегодняшний или будущий день."
+        )
+    if scheduled_rounded <= current_rounded:
+        raise BookingError(
+            "Это время уже прошло. Выберите более позднее время (следующий 15-минутный интервал)."
+        )
+
+
 def _day_bounds(day: date) -> tuple[datetime, datetime]:
     start = _at(day, time.min)
     return start, start + timedelta(days=1)
@@ -403,10 +448,12 @@ def get_available_days(
 def validate_booking(
     profile: MasterProfile, service: Service, scheduled_at: datetime
 ) -> Slot:
+    scheduled_at = _aware_or_current(scheduled_at)
     if service.owner_id != profile.user_id:
         raise BookingError("Услуга не принадлежит этому мастеру.")
     if not service.is_active:
         raise BookingError("Эта услуга сейчас недоступна для записи.")
+    ensure_future_booking(scheduled_at)
     local_day = timezone.localtime(scheduled_at).date()
     if is_day_closed(profile.user, local_day):
         raise BookingError(
@@ -438,6 +485,7 @@ def create_booking(
         scheduled_at = timezone.make_aware(
             scheduled_at, timezone.get_current_timezone()
         )
+    ensure_future_booking(scheduled_at)
     lock = booking_lock(owner.pk)
     with lock:
         with transaction.atomic():

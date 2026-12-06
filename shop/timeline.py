@@ -112,7 +112,9 @@ def build_month_grid(
     today,
     has_services: bool,
     load_duration: int = 30,
+    now=None,
 ) -> dict:
+    now = now or timezone.now()
     month_start = month_start.replace(day=1)
     weeks = calendar_module.Calendar(firstweekday=0).monthdatescalendar(
         month_start.year, month_start.month
@@ -123,7 +125,7 @@ def build_month_grid(
             timezone.localtime(order.scheduled_at).date()
         ].append(order)
 
-    shift_start = profile.get_shift_times()[0].strftime("%H:%M")
+    shift_start_time, shift_end_time = profile.get_shift_times()
     grid = []
     for week in weeks:
         row = []
@@ -142,6 +144,25 @@ def build_month_grid(
                 day.year == month_start.year
                 and day.month == month_start.month
             )
+            is_past = day < today
+            can_book = (
+                in_month
+                and is_working
+                and not is_closed
+                and has_services
+                and not is_past
+            )
+            booking_clock = None
+            if can_book:
+                candidate = _aware(day, shift_start_time)
+                shift_end = _aware(day, shift_end_time)
+                if day == today:
+                    while candidate <= now:
+                        candidate += timedelta(minutes=STEP_MINUTES)
+                if candidate < shift_end:
+                    booking_clock = candidate.strftime("%H:%M")
+                else:
+                    can_book = False
             row.append(
                 {
                     "date": day,
@@ -149,6 +170,7 @@ def build_month_grid(
                     "in_month": in_month,
                     "is_today": day == today,
                     "is_selected": day == selected_date,
+                    "is_past": is_past,
                     "is_working": is_working,
                     "is_closed": is_closed,
                     "load": load,
@@ -158,16 +180,15 @@ def build_month_grid(
                         (order.total_amount for order in day_orders),
                         Decimal("0.00"),
                     ),
-                    "show_book": (
-                        in_month
-                        and is_working
-                        and not is_closed
-                        and has_services
-                        and day >= today
-                    ),
+                    "show_book": can_book,
                     "book_url": (
                         reverse("shop:order_create")
-                        + f"?date={day:%Y-%m-%d}&time={shift_start}"
+                        + f"?date={day:%Y-%m-%d}"
+                        + (
+                            f"&time={booking_clock}"
+                            if booking_clock
+                            else ""
+                        )
                     ),
                     "day_url": (
                         reverse("shop:dashboard")

@@ -423,7 +423,7 @@
       <div class="calendar-month__grid">
         {% for week in calendar_month.weeks %}
           {% for day in week %}
-            <div class="cal-day cal-day--{{ day.load }} {% if not day.in_month %}is-muted{% endif %} {% if day.is_today %}is-today{% endif %} {% if day.is_selected %}is-selected{% endif %}">
+            <div class="cal-day cal-day--{{ day.load }} {% if not day.in_month %}is-muted{% endif %} {% if day.is_past %}is-past{% endif %} {% if day.is_today %}is-today{% endif %} {% if day.is_selected %}is-selected{% endif %}">
               <a class="cal-day__open" href="{{ day.day_url }}"
                  aria-label="{{ day.date|date:'d.m.Y' }} · {{ day.load_label }}{% if day.count %} · {{ day.count }} записей{% endif %}">
                 <span class="cal-day__num">{{ day.day }}</span>

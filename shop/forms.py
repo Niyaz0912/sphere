@@ -4,6 +4,7 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 
 from django import forms
+from django.utils import timezone
 
 from core.forms import BootstrapFormMixin
 from core.templatetags.sfera import rub
@@ -335,8 +336,9 @@ class OrderForm(BootstrapFormMixin, forms.ModelForm):
             ),
         }
 
-    def __init__(self, *args, owner=None, **kwargs):
+    def __init__(self, *args, owner=None, allow_past=False, **kwargs):
         self.owner = owner or getattr(kwargs.get("instance"), "owner", None)
+        self.allow_past = allow_past
         super().__init__(*args, **kwargs)
 
         if self.owner is not None:
@@ -360,6 +362,13 @@ class OrderForm(BootstrapFormMixin, forms.ModelForm):
             "%Y-%m-%d %H:%M",
             "%Y-%m-%dT%H:%M:%S",
         ]
+        # Устанавливаем минимальную дату для новых записей
+        if not self.instance.pk and not self.allow_past:
+            now = timezone.localtime()
+            min_datetime = now.replace(minute=((now.minute // 15) * 15), second=0, microsecond=0)
+            self.fields["scheduled_at"].widget.attrs["min"] = (
+                min_datetime.strftime("%Y-%m-%dT%H:%M")
+            )
 
     def clean(self):
         cleaned = super().clean()
@@ -370,6 +379,42 @@ class OrderForm(BootstrapFormMixin, forms.ModelForm):
             cleaned["total_amount"] = total
         if total is not None and total < 0:
             self.add_error("total_amount", "Сумма не может быть отрицательной.")
+
+        scheduled_at = cleaned.get("scheduled_at")
+        if scheduled_at and not self.instance.pk and not self.allow_past:
+            if timezone.is_naive(scheduled_at):
+                scheduled_at = timezone.make_aware(
+                    scheduled_at, timezone.get_current_timezone()
+                )
+            local = timezone.localtime(scheduled_at)
+            now = timezone.localtime()
+            
+            # Проверка даты
+            if local.date() < now.date():
+                self.add_error(
+                    "scheduled_at",
+                    "Нельзя создать запись в прошлом. "
+                    "Выберите сегодняшнюю или будущую дату.",
+                )
+            elif local.date() == now.date():
+                # Проверка времени для сегодняшней даты
+                # Округляем до 15-минутных интервалов
+                rounded_minute = (local.minute // 15) * 15
+                local_rounded = local.replace(minute=rounded_minute, second=0, microsecond=0)
+                now_rounded = now.replace(minute=((now.minute // 15) * 15), second=0, microsecond=0)
+                
+                if local_rounded <= now_rounded:
+                    self.add_error(
+                        "scheduled_at",
+                        "Это время уже прошло. Выберите более позднее время (следующий 15-минутный интервал).",
+                    )
+            # Проверка на будущее время для любых дат
+            if scheduled_at <= timezone.now():
+                self.add_error(
+                    "scheduled_at",
+                    "Нельзя создать запись в прошлом времени. "
+                    "Выберите время в будущем.",
+                )
         return cleaned
 
     def save(self, commit=True):

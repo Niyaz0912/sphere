@@ -42,7 +42,7 @@
 
     <div class="timeline-columns">
       {% for column in timeline.columns %}
-        <div class="tl-col {% if column.is_today %}tl-col--today{% endif %} {% if column.is_selected %}tl-col--selected{% endif %} {% if not column.is_working %}tl-col--off{% endif %} {% if column.is_closed %}tl-col--closed{% endif %} {% if column.load %}tl-col--load-{{ column.load }}{% endif %}">
+        <div class="tl-col {% if column.is_today %}tl-col--today{% endif %} {% if column.is_selected %}tl-col--selected{% endif %} {% if column.is_past %}tl-col--past{% endif %} {% if not column.is_working %}tl-col--off{% endif %} {% if column.is_closed %}tl-col--closed{% endif %} {% if column.load %}tl-col--load-{{ column.load }}{% endif %}">
           <header class="tl-col__head {% if column.is_today %}is-today{% endif %} {% if column.is_selected %}is-selected{% endif %} {% if column.is_closed %}is-closed{% endif %}">
             <strong>{{ column.header_title }}</strong>
             <span>

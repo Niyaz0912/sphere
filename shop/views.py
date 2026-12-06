@@ -273,6 +273,7 @@ def dashboard(request):
         today=today,
         has_services=has_services,
         load_duration=load_duration,
+        now=timezone.now(),
     )
 
     week_start = selected_date - timedelta(days=selected_date.weekday())
@@ -318,6 +319,7 @@ def dashboard(request):
                 ),
                 "is_today": day == today,
                 "is_selected": day == selected_date,
+                "is_past": day < today,
                 "is_closed": closed_for_day,
                 "is_working": True,
                 "load": load,
@@ -363,6 +365,7 @@ def dashboard(request):
                     ],
                     "is_today": selected_date == today,
                     "is_selected": False,
+                    "is_past": selected_date < today,
                     "is_closed": bool(closed_day),
                     "is_working": True,
                 }
@@ -383,6 +386,7 @@ def dashboard(request):
                         ],
                         "is_today": selected_date == today,
                         "is_selected": False,
+                        "is_past": selected_date < today,
                         "is_closed": bool(closed_day),
                         "is_working": True,
                     }
@@ -410,6 +414,7 @@ def dashboard(request):
                             ],
                             "is_today": selected_date == today,
                             "is_selected": False,
+                            "is_past": selected_date < today,
                             "is_closed": bool(closed_day),
                             "is_working": True,
                         }
@@ -437,6 +442,7 @@ def dashboard(request):
                     "orders": day_orders,
                     "is_today": selected_date == today,
                     "is_selected": True,
+                    "is_past": selected_date < today,
                     "is_closed": bool(closed_day),
                     "is_working": True,
                 }
@@ -523,7 +529,7 @@ def dashboard(request):
             "orders": list_orders,
             "stats": stats,
             "suggestions": build_suggestions(user, profile),
-            "order_form": OrderForm(owner=user),
+            "order_form": OrderForm(owner=user, allow_past=True),
             "payment_form": PaymentForm(),
             "executors": executors,
             "show_executor_select": show_executor_select,
