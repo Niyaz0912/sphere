@@ -100,16 +100,7 @@
     {% endwith %}
   </div>
 
-  {% if has_services %}
-    <a class="btn btn-primary btn-sm topbar-create" href="{% url 'shop:order_create' %}">
-      {% svg_icon "plus" 15 %} Создать запись
-    </a>
-  {% else %}
-    <a class="btn btn-primary btn-sm topbar-create" href="{% url 'shop:services' %}">
-      {% svg_icon "tools" 15 %} Сначала добавьте услуги
-    </a>
-  {% endif %}
-</div>
+  </div>
 {% endblock %}
 
 {% block sidebar_extra %}

@@ -1,0 +1,240 @@
+/* ==========================================================================
+   TOKENS.CSS — Дизайн-система для service-crm (Bootstrap 5 Override + PWA)
+   ========================================================================== */
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+
+:root {
+  /* 1. Шкала нейтральных цветов (Cool Gray / Slate) */
+  --gray-50:  #F8FAFC;
+  --gray-100: #F1F5F9;
+  --gray-200: #E2E8F0;
+  --gray-300: #CBD5E1;
+  --gray-400: #94A3B8;
+  --gray-500: #64748B;
+  --gray-600: #475569;
+  --gray-800: #1E293B;
+  --gray-900: #0F172A;
+
+  /* 2. Семантические и пастельные цвета (для статусов и карточек) */
+  --color-brand:        #0F172A; /* Главные кнопки CTA */
+  --color-brand-hover:  #1E293B;
+  --color-accent:       #2563EB; /* PWA кнопка "+", чекбоксы, ссылки */
+  --color-accent-hover: #1D4ED8;
+
+  --pastel-green-bg:    #D1FAE5;
+  --pastel-green-text:  #065F46;
+  --pastel-amber-bg:    #FEF3C7;
+  --pastel-amber-text:  #92400E;
+  --pastel-purple-bg:   #EDE9FE;
+  --pastel-purple-text: #5B21B6;
+  --pastel-blue-bg:     #E0F2FE;
+  --pastel-blue-text:   #075985;
+  --pastel-red-bg:      #FEE2E2;
+  --pastel-red-text:    #991B1B;
+
+  /* 3. Поверхности и текст */
+  --bg-canvas:          #F4F6F9;
+  --bg-surface:         #FFFFFF;
+  --bg-input:           #F1F5F9;
+  --border-subtle:      #E2E8F0;
+
+  --text-primary:       var(--gray-900);
+  --text-secondary:     var(--gray-600);
+  --text-muted:         var(--gray-400);
+
+  /* 4. Типографика */
+  --font-sans:          'Inter', -apple-system, sans-serif;
+  --text-xs:            0.75rem;   /* 12px */
+  --text-sm:            0.875rem;  /* 14px */
+  --text-base:          1rem;      /* 16px */
+  --text-lg:            1.125rem;  /* 18px */
+  --text-xl:            1.5rem;    /* 24px */
+  --text-2xl:           1.75rem;   /* 28px */
+
+  /* 5. Отступы (8px сетка) */
+  --space-1:            4px;
+  --space-2:            8px;
+  --space-3:            12px;
+  --space-4:            16px;
+  --space-6:            24px;
+  --space-8:            32px;
+
+  /* 6. Радиусы скругления */
+  --radius-sm:          8px;
+  --radius-md:          12px;      /* Инпуты, мелкие кнопки */
+  --radius-lg:          20px;      /* Карточки на десктопе */
+  --radius-xl:          24px;      /* Карточки в PWA, модалки */
+  --radius-pill:        9999px;    /* Главные кнопки, чипсы, док-бар */
+
+  /* 7. Тени */
+  --shadow-none:        none;
+  --shadow-card:        0 2px 8px rgba(15, 23, 42, 0.03);
+  --shadow-floating:    0 10px 25px -5px rgba(15, 23, 42, 0.1), 0 4px 10px -2px rgba(15, 23, 42, 0.04);
+  --shadow-accent:      0 6px 16px rgba(37, 99, 235, 0.35);
+
+  /* ========================================================================
+     ПЕРЕОПРЕДЕЛЕНИЕ ПЕРЕМЕННЫХ BOOTSTRAP 5
+     ======================================================================== */
+  --bs-font-sans-serif:     var(--font-sans);
+  --bs-body-font-family:    var(--font-sans);
+  --bs-body-font-size:      var(--text-sm);
+  --bs-body-color:          var(--text-primary);
+  --bs-body-bg:             var(--bg-canvas);
+
+  --bs-primary:             var(--color-brand);
+  --bs-primary-rgb:         15, 23, 42;
+  --bs-secondary:           var(--gray-500);
+  --bs-success:             #10B981;
+  --bs-warning:             #F59E0B;
+  --bs-danger:              #EF4444;
+
+  --bs-border-color:        var(--border-subtle);
+  --bs-border-radius:       var(--radius-md);
+  --bs-border-radius-sm:    var(--radius-sm);
+  --bs-border-radius-lg:    var(--radius-lg);
+  --bs-border-radius-xl:    var(--radius-xl);
+  --bs-border-radius-pill:  var(--radius-pill);
+}
+
+/* ==========================================================================
+   БАЗОВЫЕ СТИЛИ КОМПОНЕНТОВ BOOTSTRAP ПОД РЕФЕРЕНСЫ
+   ========================================================================== */
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Цифры в таблицах и KPI не прыгают */
+.kpi-value, td, .badge {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Карточки */
+.card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+}
+
+.card-body {
+  padding: var(--space-4);
+}
+
+@media (min-width: 768px) {
+  .card-body {
+    padding: var(--space-6);
+  }
+}
+
+/* Кнопки (Капсулы + тач-таргет 44px на мобильных) */
+.btn {
+  font-weight: 500;
+  font-size: var(--text-sm);
+  border-radius: var(--radius-pill);
+  padding: 10px 20px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  transition: all 0.15s ease;
+}
+
+.btn-sm {
+  min-height: 34px;
+  padding: 6px 14px;
+  font-size: var(--text-xs);
+}
+
+.btn-primary {
+  background-color: var(--color-brand);
+  border-color: var(--color-brand);
+  color: #FFFFFF;
+}
+
+.btn-primary:hover, .btn-primary:focus {
+  background-color: var(--color-brand-hover);
+  border-color: var(--color-brand-hover);
+}
+
+.btn-light, .btn-outline-secondary {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.btn-light:hover, .btn-outline-secondary:hover {
+  background-color: var(--gray-100);
+  border-color: var(--gray-300);
+  color: var(--text-primary);
+}
+
+/* Поля ввода (Мягкий серый фон без лишних рамок в покое) */
+.form-label {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+
+.form-control, .form-select {
+  background-color: var(--bg-input);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  min-height: 44px;
+  padding: 10px 14px;
+}
+
+.form-control:focus, .form-select:focus {
+  background-color: var(--bg-surface);
+  border-color: var(--gray-900);
+  box-shadow: 0 0 0 3px rgba(15, 23, 42, 0.08);
+}
+
+.form-control::placeholder {
+  color: var(--text-muted);
+}
+
+/* Таблицы (Воздух и приглушенные заголовки) */
+.table {
+  --bs-table-bg: transparent;
+  --bs-table-hover-bg: var(--gray-50);
+  border-color: var(--border-subtle);
+}
+
+.table > thead th {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--gray-500);
+  border-bottom: 1px solid var(--border-subtle);
+  padding: 12px 16px;
+}
+
+.table > tbody td {
+  padding: 14px 16px;
+  vertical-align: middle;
+  color: var(--text-primary);
+}
+
+/* Пастельные бейджи статусов (используй классы .badge-soft-*) */
+.badge {
+  font-weight: 500;
+  font-size: var(--text-xs);
+  padding: 5px 10px;
+  border-radius: var(--radius-pill);
+}
+
+.badge-soft-success { background-color: var(--pastel-green-bg); color: var(--pastel-green-text); }
+.badge-soft-warning { background-color: var(--pastel-amber-bg); color: var(--pastel-amber-text); }
+.badge-soft-purple  { background-color: var(--pastel-purple-bg); color: var(--pastel-purple-text); }
+.badge-soft-info    { background-color: var(--pastel-blue-bg); color: var(--pastel-blue-text); }
+.badge-soft-danger  { background-color: var(--pastel-red-bg); color: var(--pastel-red-text); }

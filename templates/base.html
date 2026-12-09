@@ -9,6 +9,7 @@
   <meta name="theme-color" content="#1e50c8">
   <link rel="icon" type="image/svg+xml" href="{% static 'icon/sfera.svg' %}">
   <link rel="stylesheet" href="{% static 'vendor/bootstrap/bootstrap.min.css' %}">
+  <link rel="stylesheet" href="{% static 'css/tokens.css' %}">
   <link rel="stylesheet" href="{% static 'css/app.css' %}?v={{ asset_version }}">
 </head>
 <body class="app-body">
@@ -113,13 +114,7 @@
         {% endblock %}
       </div>
       <div class="app-topbar__actions">
-        {% block header_actions %}
-          {% if request.resolver_match.url_name != 'order_create' %}
-            <a class="btn btn-primary btn-sm" href="{% url 'shop:order_create' %}">
-              {% svg_icon "plus" 15 %} Создать запись
-            </a>
-          {% endif %}
-        {% endblock %}
+        {% block header_actions %}{% endblock %}
       </div>
     </header>
 {% else %}
