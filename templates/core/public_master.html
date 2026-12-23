@@ -6,7 +6,7 @@
 
 {% block content %}
 <section class="public-hero">
-  <div class="public-hero__glow" aria-hidden="true"></div>
+  
   <div class="container public-hero__inner">
     <div class="public-avatar" aria-hidden="true">{{ profile.initials }}</div>
 
@@ -47,7 +47,7 @@
     <div class="public-success" role="status">
       <span class="public-success__icon">{% svg_icon "check" 22 %}</span>
       <div>
-        <strong>Заявка отправлена!</strong>
+        <strong>Заявка отправлена</strong>
         <p>Мы свяжемся с вами, чтобы подтвердить дату и время. Если планы изменятся — просто позвоните.</p>
       </div>
       <a class="btn btn-public-ghost btn-sm" href="{{ profile.get_absolute_url }}">Записаться ещё</a>
@@ -56,7 +56,7 @@
 
   {% if featured_promo %}
     <section class="public-featured" aria-labelledby="featured-promo-title">
-      <div class="public-featured__glow" aria-hidden="true"></div>
+      
       <div class="public-featured__body">
         <span class="public-featured__badge">{{ featured_promo.badge_text|default:"Акция" }}</span>
         <h2 id="featured-promo-title">{{ featured_promo.title }}</h2>
@@ -157,7 +157,7 @@
                     {% endif %}
                   {% else %}
                     <div class="position-absolute top-0 start-0 w-100 h-100 d-flex flex-column align-items-center justify-content-center text-center pe-none"
-                         style="background: linear-gradient(135deg, var(--pub-accent-soft, var(--pub-soft, #EFF6FF)), #F8FAFC);">
+                         style="background: var(--gray-50, #F9FAFB); border: 1px solid var(--gray-200, #E5E7EB);">
                       <span class="text-primary opacity-50 mb-1">{% svg_icon "camera" 32 %}</span>
                       <span class="small text-muted">Фото скоро появится</span>
                     </div>
@@ -178,7 +178,7 @@
                       </svg>
                       <span>5.0</span>
                       {% if forloop.first %}
-                        <span class="badge text-bg-warning rounded-pill">Новинка</span>
+                        <span class="badge text-bg-secondary rounded-pill">Новинка</span>
                       {% endif %}
                     </span>
                     <span class="d-inline-flex align-items-center gap-1">

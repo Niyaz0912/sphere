@@ -182,7 +182,7 @@ code {
   background: var(--brand);
   border-color: var(--brand);
   color: #fff;
-  box-shadow: 0 10px 22px -16px rgba(37, 99, 235, 0.9);
+  box-shadow: 0 4px 12px -2px rgba(15, 23, 42, 0.08);
 }
 
 .btn-primary:hover,
@@ -349,7 +349,7 @@ textarea.form-control {
 .form-control:focus,
 .form-select:focus {
   border-color: var(--brand);
-  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.12);
+  box-shadow: 0 0 0 4px rgba(15, 23, 42, 0.08);
   background-color: #fff;
 }
 
@@ -387,7 +387,7 @@ textarea.form-control {
 
 .form-check-input:focus {
   border-color: var(--brand);
-  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.12);
+  box-shadow: 0 0 0 4px rgba(15, 23, 42, 0.08);
 }
 
 .form-grid {
@@ -468,7 +468,7 @@ textarea.form-control {
 
 .input-prefix:focus-within {
   border-color: var(--brand);
-  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.12);
+  box-shadow: 0 0 0 4px rgba(15, 23, 42, 0.08);
 }
 
 .input-prefix .form-control {
@@ -3149,22 +3149,10 @@ textarea.form-control {
   position: relative;
   overflow: hidden;
   padding: 34px 0 30px;
-  background:
-    radial-gradient(700px 300px at 8% -10%, var(--pub-glow), transparent 65%),
-    linear-gradient(180deg, var(--pub-soft), transparent);
+  background: var(--pub-surface, #FFFFFF);
 }
 
-.public-hero__glow {
-  position: absolute;
-  right: -90px;
-  top: -110px;
-  width: 320px;
-  height: 320px;
-  border-radius: 50%;
-  border: 44px solid var(--pub-glow);
-  opacity: 0.5;
-  pointer-events: none;
-}
+/* Glow effect removed for cleaner design */
 
 .public-hero__inner {
   position: relative;
@@ -3185,7 +3173,7 @@ textarea.form-control {
   font-size: 26px;
   font-weight: 800;
   letter-spacing: -0.02em;
-  box-shadow: 0 18px 34px -22px var(--pub-primary);
+  box-shadow: 0 8px 20px -12px rgba(15, 23, 42, 0.12);
 }
 
 .public-kicker {
@@ -3465,7 +3453,7 @@ a.public-meta__item:hover {
 .public-form .form-select:focus {
   border-color: var(--pub-primary);
   background: var(--pub-surface);
-  box-shadow: 0 0 0 4px var(--pub-glow);
+  box-shadow: 0 0 0 3px rgba(15, 23, 42, 0.05);
 }
 
 .public-form .form-text {
@@ -3649,7 +3637,7 @@ a.public-meta__item:hover {
 }
 
 .booking-calendar__day.is-today {
-  box-shadow: inset 0 0 0 1px var(--pub-primary);
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.1);
 }
 
 .booking-calendar__day:disabled {
@@ -3849,22 +3837,10 @@ a.public-meta__item:hover {
   padding: 18px 20px;
   border: 1px solid var(--pub-primary);
   border-radius: var(--radius);
-  background:
-    radial-gradient(480px 200px at 100% 0%, var(--pub-glow), transparent 72%),
-    var(--pub-surface);
+  background: var(--pub-surface, #FFFFFF);
 }
 
-.public-featured__glow {
-  position: absolute;
-  right: -60px;
-  top: -80px;
-  width: 190px;
-  height: 190px;
-  border-radius: 50%;
-  border: 28px solid var(--pub-glow);
-  opacity: 0.45;
-  pointer-events: none;
-}
+/* Glow effect removed for cleaner design */
 
 .public-featured__body {
   position: relative;
@@ -4117,7 +4093,7 @@ a.public-meta__item:hover {
 
 .price-photo:hover {
   border-color: var(--pub-primary);
-  box-shadow: 0 0 0 3px var(--pub-glow);
+  box-shadow: 0 0 0 3px rgba(15, 23, 42, 0.05);
 }
 
 .price-photo img {
@@ -6878,7 +6854,7 @@ a.public-meta__item:hover {
   font-weight: 600;
   line-height: 1;
   text-decoration: none;
-  box-shadow: 0 2px 6px rgba(37, 99, 235, .28);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, .08);
 }
 
 .cal-day__plus:hover {
